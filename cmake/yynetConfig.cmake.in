@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+# 静态库/共享库都以 Threads::Threads 作为 PUBLIC 依赖（Android/QNX 除外）
+if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
+    find_dependency(Threads)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/yynetTargets.cmake")
+
+check_required_components(yynet)

@@ -1,0 +1,8 @@
+build/
+build-*/
+build-pkg/
+dist/
+*.o
+*.a
+*.so
+compile_commands.json

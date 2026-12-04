@@ -1,0 +1,250 @@
+# yynet
+
+轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) 三端。
+
+## 目录结构
+
+```
+yynet/
+├── CMakeLists.txt                # 顶层：项目定义 + 构建开关
+├── cmake/yynetConfig.cmake.in    # 安装导出的 find_package 配置模板
+├── libyynet/                     # 库本体
+│   ├── CMakeLists.txt            # 构建 + 安装 + 导出
+│   ├── include/yynet/            # 对外头文件
+│   │   ├── socket.h              # Socket RAII 封装
+│   │   ├── socket_address.h      # 地址封装（IPv4/IPv6）
+│   │   ├── event_loop.h          # EventLoopBase + PollEvent / PollHandler
+│   │   ├── epoll_loop.h          # EpollLoop（Linux 主力，EventLoop 别名）
+│   │   ├── poll_loop.h           # PollLoop（POSIX poll）
+│   │   ├── select_loop.h         # SelectLoop（POSIX select，退化方案）
+│   │   ├── tcp_connection.h      # TCP 连接
+│   │   ├── tcp_client.h          # TCP 客户端
+│   │   ├── tcp_server.h          # TCP 服务端
+│   │   ├── udp_server.h          # UDP 服务端
+│   │   ├── udp_client.h          # UDP 客户端
+│   │   ├── udp_multicast.h       # UDP 组播
+│   │   ├── udp_broadcast.h       # UDP 广播
+│   │   ├── unix_socket.h         # Unix Domain Socket
+│   │   ├── heartbeat.h           # 心跳检测
+│   │   ├── websocket.h           # WebSocket 简易实现
+│   │   ├── buffer.h              # 环形缓冲区
+│   │   ├── iface_info.h          # 网卡枚举 / 状态
+│   │   ├── net_util.h            # 默认路由 / 多网卡 bind / DNS
+│   │   ├── ping.h                # ICMP Ping（Raw / Dgram / 子进程）
+│   │   └── sntp.h                # RFC 4330 SNTP 客户端
+│   ├── src/                      # 实现
+│   └── platform/qnx/             # QNX 兼容修复头
+├── demo/                         # 示例程序（BUILD_DEMO=ON）
+├── tests/                        # 自测程序（BUILD_TESTS=ON）
+├── scripts/
+│   ├── package.sh                # 预编译产物打包（与 yytools 一致）
+│   └── pkg/                      # 集成包模板（CMakeLists / README / Config）
+└── docs/使用说明.md               # 使用说明（各模块 API 示例）
+```
+
+## 构建
+
+顶层开关（默认全 OFF，与 yytools 一致）：
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `YYNET_BUILD_SHARED` | OFF | ON 构建 `libyynet.so`，OFF 构建 `libyynet.a` |
+| `BUILD_DEMO` | OFF | 构建 `demo/` 下的示例 |
+| `BUILD_TESTS` | OFF | 构建 `tests/yynet_selftest` 并注册 ctest |
+| `YYNET_USE_SELECT` | OFF | 强制使用 select 退化实现 |
+
+### Linux host
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build -j$(nproc)
+ctest --test-dir build --output-on-failure
+```
+
+### Android arm64
+
+```bash
+NDK=/path/to/android-ndk
+cmake -S . -B build-android-arm64 \
+    -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+    -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-android-arm64 -j$(nproc)
+adb push build-android-arm64/tests/yynet_selftest /data/local/tmp/
+adb shell "chmod +x /data/local/tmp/yynet_selftest && /data/local/tmp/yynet_selftest"
+```
+
+### QNX aarch64
+
+```bash
+source /path/to/qnx-sdp/qnxsdp-env.sh
+cmake -S . -B build-qnx-aarch64 \
+    -DCMAKE_TOOLCHAIN_FILE=/path/to/qnx-aarch64.toolchain.cmake \
+    -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-qnx-aarch64 -j$(nproc)
+```
+
+## 安装与集成
+
+与 yytools 相同的两种集成方式。
+
+### 1) 安装后用 find_package
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+cmake --install build --prefix /usr/local     # 头文件 + 库 + cmake 配置
+```
+
+消费方：
+
+```cmake
+find_package(yynet REQUIRED)
+target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由 YYNET_USE_SHARED 决定
+```
+
+安装产物：
+
+```
+<prefix>/include/yynet/*.h
+<prefix>/lib/libyynet.a
+<prefix>/lib/cmake/yynet/{yynetConfig.cmake,yynetConfigVersion.cmake,yynetTargets.cmake}
+```
+
+### 2) 源码子目录 / 预编译包
+
+```cmake
+add_subdirectory(3rd/yynet)       # 直接编译源码
+# 或者用 package.sh 产出的预编译包：
+# find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
+```
+
+生成预编译包（linux-x64 / android-arm64 / qnx-aarch64，静态 + 动态）：
+
+```bash
+scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-aarch64
+# 产物在 dist/yynet/，结构见 scripts/pkg/README.md
+```
+
+## 三端构建 / 自测状态
+
+| 平台 | 构建 | 自测（yynet_selftest） |
+|---|---|---|
+| Linux x86_64  | ✅ 库 + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
+| Android arm64 | ✅ 库 + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP（Raw ping、SNTP 受设备环境限制） |
+| QNX aarch64   | ✅ 库 + demos | 交叉编译通过（无设备运行） |
+
+## 事件循环：epoll / poll / select
+
+三个实现都继承 `EventLoopBase`，接口完全一致，业务代码只依赖基类：
+
+```cpp
+#include "yynet/event_loop.h"
+#include "yynet/epoll_loop.h"    // EpollLoop + using EventLoop = EpollLoop
+#include "yynet/poll_loop.h"     // PollLoop
+#include "yynet/select_loop.h"   // SelectLoop
+```
+
+| 实现 | fd 规模 | 每次轮询成本 | 适用场景 |
+|---|---|---|---|
+| `EpollLoop` | 10k+ | O(就绪数) | Linux / Android 主力，高并发服务 |
+| `PollLoop`  | 几百 ~ 几千 | O(N) | QNX / macOS，中小规模、无 epoll |
+| `SelectLoop` | ≤ FD_SETSIZE | O(N) + memcpy | 跨平台兜底、fd 很少的简单场景 |
+
+选择方式：
+
+```cpp
+std::unique_ptr<yynet::EventLoopBase> loop;
+auto ep = std::make_unique<yynet::EpollLoop>();
+if (ep->init()) loop = std::move(ep);          // Linux / Android
+else            loop = std::make_unique<yynet::PollLoop>();  // 其它平台
+
+// 注册 fd（fd 必须非阻塞）
+yynet::PollHandler h;
+h.fd = sock.fd();
+h.events = yynet::PollEvent::kRead | yynet::PollEvent::kWrite;
+h.onRead = [](){ /* ... */ };
+loop->addHandler(h);
+
+loop->run();   // 阻塞直到 loop->stop()
+```
+
+`EpollLoop` / `PollLoop` 还支持定时器：
+
+```cpp
+auto id = ep->addTimer(1000, [](){ /* 1s 后执行 */ });
+ep->cancelTimer(id);
+```
+
+完整可运行示例见 `demo/demo_event_loop.cpp`（`epoll` / `poll` / `select` 三种后端）。
+
+## 自测（yynet_selftest）
+
+`tests/selftest.cpp` 逐个类做功能验证，Linux 与 Android 通用：
+
+```bash
+./yynet_selftest              # 全部用例
+./yynet_selftest tcp udp ws   # 只跑指定用例
+# 退出码 0 表示全部 PASS；SKIP 表示环境不支持（如无外网的 SNTP）
+```
+
+覆盖：Buffer（append/peek/find/reserve/read/hasWritten/retrieve/swap）、SocketAddress、Socket（含 NonBlocking/NoDelay/KeepAlive/ReusePort/收发缓冲/errorString）、EpollLoop / PollLoop / SelectLoop（含跨线程 addHandler、定时器、updateHandler）、TcpServer/TcpClient/TcpConnection（连接数、isConnected、peerAddress、send 重载）、UdpServer/UdpClient、UdpMulticast（join/leave + 真实收包）、UdpBroadcast（enable/sendAll + 真实收包）、UnixSocket、Heartbeat、WsServer/WsClient/WsConnection（text/binary 往返、ping/pong、close）、IfaceInfo（list/findByName/findByIndex/localIpv4s/localIpv6s/firstGlobalIpv4/两种后端）、NetUtil（routeTo/defaultIface/resolveFirst/connectViaIface/bindToIfaceAddress/两种 bindSocketToIface）、Ping（Auto/Raw/Dgram/Subprocess 四模式 + 连续 ping 回调）、SntpClient。
+
+## 多网卡使用示例
+
+```cpp
+#include "yynet/iface_info.h"
+#include "yynet/net_util.h"
+#include "yynet/socket.h"
+
+// 枚举所有网卡
+std::vector<yynet::Iface> ifaces;
+yynet::IfaceInfo::list(ifaces);
+
+// 默认出口
+yynet::Route route;
+yynet::NetUtil::defaultRoute(route);   // iface / gateway / metric
+
+// 多网卡场景：绑定指定网卡再 connect
+yynet::Iface ifc;
+yynet::IfaceInfo::findByName( route.iface, ifc );
+yynet::Socket sock(AF_INET, SOCK_STREAM, 0);
+yynet::NetUtil::bindSocketToIface(sock, ifc.index);
+::connect(sock.fd(), peer.addr(), peer.addrLen());
+
+// 对外 IP
+std::string outIp = yynet::NetUtil::outwardIp();
+```
+
+## Ping + SNTP
+
+```cpp
+#include "yynet/ping.h"
+#include "yynet/sntp.h"
+
+yynet::Ping ping;
+ping.init();                              // auto 选 Raw / Dgram / subprocess
+auto p = ping.pingOnce("127.0.0.1");
+// p.ok / p.rttMs / p.ttl / p.err
+
+yynet::SntpClient sntp;
+sntp.setServers({"ntp.aliyun.com", "time.windows.com"});
+auto r = sntp.query(3000);
+// r.ok / r.utcMs / r.rttMs / r.offsetMs
+int64_t now = yynet::SntpClient::adjustedNowMs(r);   // 已对齐的系统时间
+```
+
+## Demo
+
+| Demo | 说明 |
+|---|---|
+| demo_tcp_echo | TCP 回显服务 / 客户端 |
+| demo_tcp_heartbeat | TCP 心跳（两端互发心跳包） |
+| demo_udp_chat | UDP 聊天室 |
+| demo_multicast | IP 组播收发 |
+| demo_broadcast | UDP 广播 |
+| demo_unix_socket | Unix Domain Socket |
+| demo_event_loop | 同一个 echo server 演示 epoll / poll / select 三种后端 |
+| tests/yynet_selftest | 逐类自测（Linux / Android 通用） |
+
+更完整的各模块 API 用法见 [docs/使用说明.md](docs/使用说明.md)。
