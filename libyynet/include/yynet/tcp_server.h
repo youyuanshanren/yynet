@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   TCP 服务器：bind + listen，accept 新连接并生成 TcpConnection。
+ * @file    tcp_server.h
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #pragma once
 
 #include <functional>
@@ -16,10 +29,11 @@ namespace yynet {
 
 /************************************************************************
  * @brief   TCP 服务器：bind + listen，accept 新连接并生成 TcpConnection。
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
  *          accept 本身是一个非阻塞 poll 事件，在 EventLoop 上监听。
  *          新连接默认开启 non-blocking、TCP_NODELAY。
- * @file    tcp_server.h
- * @date    2026-12-04
  ************************************************************************/
 class YYNET_API TcpServer
 {
@@ -36,7 +50,10 @@ public:
 
     void stop();
 
-    void setConnectionCallback( ConnectionCallback cb ) { connectionCb_ = std::move( cb ); }
+    void setConnectionCallback( ConnectionCallback cb )
+    {
+        connectionCb_ = std::move( cb );
+    }
 
     size_t connectionCount() const;
 
@@ -46,16 +63,17 @@ private:
     void handleAccept();
 
     EventLoopBase* loop_;
-    Socket         listenFd_;
-    SocketAddress  local_;
-    bool           listening_ { false };
+    Socket listenFd_;
+    SocketAddress local_;
+    bool listening_ { false };
 
     ConnectionCallback connectionCb_;
 
     mutable std::mutex mtx_;
     std::unordered_set<TcpConnection::Ptr> connections_;
 
-    std::shared_ptr<TcpConnection> makeConnection_( Socket::FdType fd, const SocketAddress& peer );
+    std::shared_ptr<TcpConnection> makeConnection_( Socket::FdType fd,
+                                                    const SocketAddress& peer );
 };
 
 }  // namespace yynet

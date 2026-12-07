@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   默认路由入口（用于找默认出口网卡）
+ * @file    net_util.h
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #pragma once
 
 #include <cstdint>
@@ -9,39 +22,42 @@
 #include "yynet/socket.h"
 #include "yynet/socket_address.h"
 
-#if defined(_WIN32)
-    #include <winsock2.h>
+#if defined( _WIN32 )
+#include <winsock2.h>
 #else
-    #include <sys/socket.h>
+#include <sys/socket.h>
 #endif
 
 namespace yynet {
 
 /************************************************************************
  * @brief   默认路由入口（用于找默认出口网卡）
- * @file    net_util.h
- * @date    2026-12-04
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
  ************************************************************************/
 struct YYNET_API Route
 {
-    std::string iface;        // 出口网卡名
-    std::string gateway;      // 网关 IP（空表示直连）
-    uint8_t     prefixLen { 0 };
+    std::string iface;    // 出口网卡名
+    std::string gateway;  // 网关 IP（空表示直连）
+    uint8_t prefixLen { 0 };
     std::string destination;  // 目的网段（空表默认）
-    uint32_t    metric   { 0 };
+    uint32_t metric { 0 };
 };
 
 /************************************************************************
  * @brief   网络辅助工具：默认出口、选网卡、bind 到网卡、DNS 查询等。
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
  *          多网卡场景下，建议：
  *            1. Route default = NetUtil::defaultRoute() 拿默认出口
  *            2. 用 connectViaIface() 或先 socket.bind() + SO_BINDTOIFINDEX
- * @file    net_util.h
- * @date    2026-12-04
  ************************************************************************/
 class YYNET_API NetUtil
 {
     DELETE_COPY_MOVE( NetUtil )
+
 public:
     NetUtil()  = default;
     ~NetUtil() = default;
@@ -59,7 +75,8 @@ public:
     // ---- 本机出口 IP ----
     // 用 trick：创建一个连接到公共 IP（如 8.8.8.8）的 UDP socket，
     // 读 getsockname()，得到本机在默认出接口上的源地址。
-    static std::string outwardIp( const std::string& probe = "8.8.8.8", int port = 80 );
+    static std::string outwardIp( const std::string& probe = "8.8.8.8",
+                                  int port                 = 80 );
 
     // ---- 多网卡下 connect ----
     // 在指定网卡上 connect：通过 SO_BINDTOIFINDEX（Linux 3.2+）或
@@ -78,9 +95,12 @@ public:
 
     // ---- DNS ----
     // 同步阻塞查询（getaddrinfo 封装）
-    static std::vector<SocketAddress> resolve( const std::string& host, int port = 0 );
+    static std::vector<SocketAddress> resolve( const std::string& host,
+                                               int port = 0 );
     // 首个结果（带缓存的小 wrapper）
-    static bool resolveFirst( const std::string& host, SocketAddress& out, int port = 0 );
+    static bool resolveFirst( const std::string& host,
+                              SocketAddress& out,
+                              int port = 0 );
 };
 
 }  // namespace yynet

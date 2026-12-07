@@ -1,28 +1,41 @@
-#include "yynet/sntp.h"
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   NTP 时间戳：整数 32-bit 秒 + 小数 32-bit 秒
+ * @file    sntp.cpp
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
 
-#include "yynet/socket.h"
+#include "yynet/sntp.h"
 
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
-#if defined(_WIN32)
-    #include <winsock2.h>
+#include "yynet/socket.h"
+
+#if defined( _WIN32 )
+#include <winsock2.h>
 #else
-    #include <sys/socket.h>
-    #include <sys/time.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #endif
 
-#if defined(_WIN32)
-    #include <winsock2.h>
+#if defined( _WIN32 )
+#include <winsock2.h>
 #else
-    #include <netinet/in.h>
-    #include <sys/socket.h>
-    #include <unistd.h>
-    #include <fcntl.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace yynet {
@@ -30,19 +43,20 @@ namespace yynet {
 namespace {
 
 // NTP 时间戳：整数 32-bit 秒 + 小数 32-bit 秒
-struct __attribute__((packed)) NtpTimestamp
+struct __attribute__( ( packed ) ) NtpTimestamp
 {
     uint32_t sec;
     uint32_t frac;
 };
 
 // NTP 报文（简化版）—— RFC 5905
-struct __attribute__((packed)) NtpPacket
+struct __attribute__( ( packed ) ) NtpPacket
 {
-    uint8_t  li_version_mode;  // 2-bit LI | 3-bit VN | 3-bit Mode (client=3, server=4)
-    uint8_t  stratum;
-    uint8_t  poll;
-    uint8_t  precision;
+    uint8_t li_version_mode;  // 2-bit LI | 3-bit VN | 3-bit Mode (client=3,
+                              // server=4)
+    uint8_t stratum;
+    uint8_t poll;
+    uint8_t precision;
     uint32_t root_delay;
     uint32_t root_dispersion;
     uint32_t reference_id;
@@ -52,14 +66,16 @@ struct __attribute__((packed)) NtpPacket
     NtpTimestamp transmit;
 };
 
-constexpr uint64_t kNtpEpochOffsetMs = 2208988800ULL * 1000ULL; // 1900-01-01 -> 1970-01-01
+constexpr uint64_t kNtpEpochOffsetMs =
+    2208988800ULL * 1000ULL;  // 1900-01-01 -> 1970-01-01
 
 // 把 steady_clock 毫秒转 NTP 时间戳
 NtpTimestamp toNtp( int64_t epochMsSince1900 )
 {
-    uint64_t ms = static_cast<uint64_t>( epochMsSince1900 );
+    uint64_t ms  = static_cast<uint64_t>( epochMsSince1900 );
     uint32_t sec = static_cast<uint32_t>( ms / 1000 );
-    uint32_t frac = static_cast<uint32_t>( ( ms % 1000 ) * 0x100000000ULL / 1000 );
+    uint32_t frac =
+        static_cast<uint32_t>( ( ms % 1000 ) * 0x100000000ULL / 1000 );
     NtpTimestamp ts;
     ts.sec  = htonl( sec );
     ts.frac = htonl( frac );
@@ -70,7 +86,8 @@ int64_t fromNtpMs( uint32_t secNet, uint32_t fracNet )
 {
     uint32_t sec  = ntohl( secNet );
     uint32_t frac = ntohl( fracNet );
-    uint64_t ms = ( uint64_t( sec ) * 1000 ) + ( uint64_t( frac ) * 1000 / 0x100000000ULL );
+    uint64_t ms   = ( uint64_t( sec ) * 1000 )
+                    + ( uint64_t( frac ) * 1000 / 0x100000000ULL );
     return static_cast<int64_t>( ms );
 }
 
@@ -79,7 +96,7 @@ int64_t nowEpochMs()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch() )
-               .count();
+        .count();
 }
 
 }  // namespace
@@ -87,23 +104,27 @@ int64_t nowEpochMs()
 std::vector<std::string> SntpClient::defaultServers()
 {
     return {
-        "ntp.aliyun.com",
-        "time.windows.com",
-        "time.apple.com",
-        "ntp.ntsc.ac.cn",
-        "time.google.com",
+        "ntp.aliyun.com", "time.windows.com", "time.apple.com",
+        "ntp.ntsc.ac.cn", "time.google.com",
     };
 }
 
 SntpClient::Result SntpClient::query( int timeoutMs )
 {
-    if ( servers_.empty() ) servers_ = defaultServers();
+    if ( servers_.empty() )
+    {
+        servers_ = defaultServers();
+    }
     for ( auto& s : servers_ )
     {
         auto r = query( s, timeoutMs );
-        if ( r.ok ) return r;
+        if ( r.ok )
+        {
+            return r;
+        }
     }
-    Result fail; fail.err = "all servers failed";
+    Result fail;
+    fail.err = "all servers failed";
     return fail;
 }
 
@@ -113,59 +134,73 @@ SntpClient::Result SntpClient::query( const std::string& server, int timeoutMs )
     r.server = server;
 
     // DNS
-    addrinfo hints {}; hints.ai_family = AF_INET;
-    addrinfo* ai = nullptr;
+    addrinfo hints {};
+    hints.ai_family = AF_INET;
+    addrinfo* ai    = nullptr;
     if ( ::getaddrinfo( server.c_str(), "123", &hints, &ai ) != 0 || !ai )
     {
         r.err = "dns failed";
         return r;
     }
     sockaddr_in* sin = reinterpret_cast<sockaddr_in*>( ai->ai_addr );
-    SocketAddress addr( reinterpret_cast<sockaddr*>( sin ), sizeof(*sin) );
+    SocketAddress addr( reinterpret_cast<sockaddr*>( sin ), sizeof( *sin ) );
     ::freeaddrinfo( ai );
 
     Socket sock( AF_INET, SOCK_DGRAM, 0 );
-    if ( !sock.isValid() ) { r.err = "socket"; return r; }
+    if ( !sock.isValid() )
+    {
+        r.err = "socket";
+        return r;
+    }
     int fd = sock.fd();
     struct timeval tv { timeoutMs / 1000, ( timeoutMs % 1000 ) * 1000 };
-    ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv) );
+    ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof( tv ) );
 
     auto t1 = nowEpochMs();
 
     NtpPacket pkt {};
-    uint8_t ntpVersion = 3;
-    uint8_t ntpMode    = 3;    // client
+    uint8_t ntpVersion  = 3;
+    uint8_t ntpMode     = 3;  // client
     pkt.li_version_mode = ( ( ntpVersion << 3 ) | ntpMode );
-    pkt.transmit = toNtp( nowEpochMs() + kNtpEpochOffsetMs );
+    pkt.transmit        = toNtp( nowEpochMs() + kNtpEpochOffsetMs );
 
-    if ( ::sendto( fd, &pkt, sizeof(pkt), 0, addr.addr(), addr.addrLen() ) < 0 )
+    if ( ::sendto( fd, &pkt, sizeof( pkt ), 0, addr.addr(), addr.addrLen() )
+         < 0 )
     {
         r.err = "send";
         return r;
     }
 
-    uint8_t buf[256];
+    uint8_t buf[ 256 ];
     struct timeval tv2 { timeoutMs / 1000, ( timeoutMs % 1000 ) * 1000 };
-    ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2) );
+    ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof( tv2 ) );
 
     sockaddr_in from {};
-    socklen_t fromLen = sizeof(from);
-    ssize_t n = ::recvfrom( fd, buf, sizeof(buf), 0,
-                            reinterpret_cast<sockaddr*>( &from ), &fromLen );
-    auto t4 = nowEpochMs();
+    socklen_t fromLen = sizeof( from );
+    ssize_t n         = ::recvfrom( fd,
+                                    buf,
+                                    sizeof( buf ),
+                                    0,
+                                    reinterpret_cast<sockaddr*>( &from ),
+                                    &fromLen );
+    auto t4           = nowEpochMs();
 
-    if ( n < static_cast<ssize_t>( sizeof(pkt) ) )
+    if ( n < static_cast<ssize_t>( sizeof( pkt ) ) )
     {
         r.err = "recv/timeout";
         return r;
     }
 
-    auto* reply = reinterpret_cast<const NtpPacket*>( buf );
+    auto* reply  = reinterpret_cast<const NtpPacket*>( buf );
     uint8_t vn   = ( reply->li_version_mode >> 3 ) & 0x07;
     uint8_t mode = reply->li_version_mode & 0x07;
     uint8_t li   = ( reply->li_version_mode >> 6 ) & 0x03;
 
-    if ( mode != 4 && mode != 5 ) { r.err = "bad mode"; return r; }
+    if ( mode != 4 && mode != 5 )
+    {
+        r.err = "bad mode";
+        return r;
+    }
 
     r.ok      = true;
     r.version = vn;
@@ -182,12 +217,17 @@ SntpClient::Result SntpClient::query( const std::string& server, int timeoutMs )
     // RFC 4330：
     //   offset = ((t2 - t1) + (t3 - t4)) / 2
     //   delay  = (t4 - t1) - (t3 - t2)
-    r.offsetMs = static_cast<int>( ( ( t2_epochMs - t1_epochMs ) + ( t3_epochMs - t4_epochMs ) ) / 2 );
-    r.rttMs    = static_cast<int>( ( t4_epochMs - t1_epochMs ) - ( t3_epochMs - t2_epochMs ) );
-    if ( r.rttMs < 0 ) r.rttMs = 0;
+    r.offsetMs = static_cast<int>(
+        ( ( t2_epochMs - t1_epochMs ) + ( t3_epochMs - t4_epochMs ) ) / 2 );
+    r.rttMs = static_cast<int>( ( t4_epochMs - t1_epochMs )
+                                - ( t3_epochMs - t2_epochMs ) );
+    if ( r.rttMs < 0 )
+    {
+        r.rttMs = 0;
+    }
 
-    r.utcMs   = t3_epochMs;     // 服务器发包时间
-    r.localMs = t4_epochMs;     // 本机收到时间
+    r.utcMs   = t3_epochMs;  // 服务器发包时间
+    r.localMs = t4_epochMs;  // 本机收到时间
     return r;
 }
 

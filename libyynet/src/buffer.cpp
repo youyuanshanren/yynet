@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   源码文件：buffer.cpp
+ * @file    buffer.cpp
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #include "yynet/buffer.h"
 
 #include <algorithm>
@@ -6,7 +19,9 @@
 namespace yynet {
 
 Buffer::Buffer( size_t initialCapacity )
-    : buf_( initialCapacity ), readerIndex_( 0 ), writerIndex_( 0 )
+    : buf_( initialCapacity )
+    , readerIndex_( 0 )
+    , writerIndex_( 0 )
 {
 }
 
@@ -25,25 +40,46 @@ Buffer& Buffer::operator=( Buffer&& o ) noexcept
 {
     if ( this != &o )
     {
-        buf_          = std::move( o.buf_ );
-        readerIndex_  = o.readerIndex_;
-        writerIndex_  = o.writerIndex_;
+        buf_           = std::move( o.buf_ );
+        readerIndex_   = o.readerIndex_;
+        writerIndex_   = o.writerIndex_;
         o.readerIndex_ = 0;
         o.writerIndex_ = 0;
     }
     return *this;
 }
 
-size_t Buffer::readableBytes() const { return writerIndex_ - readerIndex_; }
-size_t Buffer::writableBytes() const { return buf_.size() - writerIndex_; }
-size_t Buffer::totalCapacity() const { return buf_.size(); }
+size_t Buffer::readableBytes() const
+{
+    return writerIndex_ - readerIndex_;
+}
 
-const char* Buffer::peek() const { return buf_.data() + readerIndex_; }
-char*       Buffer::writable()   { return buf_.data() + writerIndex_; }
+size_t Buffer::writableBytes() const
+{
+    return buf_.size() - writerIndex_;
+}
+
+size_t Buffer::totalCapacity() const
+{
+    return buf_.size();
+}
+
+const char* Buffer::peek() const
+{
+    return buf_.data() + readerIndex_;
+}
+
+char* Buffer::writable()
+{
+    return buf_.data() + writerIndex_;
+}
 
 void Buffer::append( const void* data, size_t len )
 {
-    if ( !data || len == 0 ) return;
+    if ( !data || len == 0 )
+    {
+        return;
+    }
     makeSpace_( len );
     std::memcpy( writable(), data, len );
     writerIndex_ += len;
@@ -57,15 +93,21 @@ void Buffer::append( const std::string& s )
 void Buffer::hasWritten( size_t len )
 {
     writerIndex_ += len;
-    if ( writerIndex_ > buf_.size() ) writerIndex_ = buf_.size();
+    if ( writerIndex_ > buf_.size() )
+    {
+        writerIndex_ = buf_.size();
+    }
 }
 
-void Buffer::reserve( size_t n ) { makeSpace_( n ); }
+void Buffer::reserve( size_t n )
+{
+    makeSpace_( n );
+}
 
 size_t Buffer::read( void* out, size_t maxLen )
 {
     size_t avail = readableBytes();
-    size_t n = std::min( avail, maxLen );
+    size_t n     = std::min( avail, maxLen );
     if ( n > 0 )
     {
         std::memcpy( out, peek(), n );
@@ -102,22 +144,28 @@ void Buffer::retrieveAll()
 
 size_t Buffer::findCRLF() const
 {
-    size_t avail = readableBytes();
+    size_t avail  = readableBytes();
     const char* p = peek();
     for ( size_t i = 0; i + 1 < avail; ++i )
     {
-        if ( p[i] == '\r' && p[i + 1] == '\n' ) return i;
+        if ( p[ i ] == '\r' && p[ i + 1 ] == '\n' )
+        {
+            return i;
+        }
     }
     return npos;
 }
 
 size_t Buffer::findNewline() const
 {
-    size_t avail = readableBytes();
+    size_t avail  = readableBytes();
     const char* p = peek();
     for ( size_t i = 0; i < avail; ++i )
     {
-        if ( p[i] == '\n' ) return i;
+        if ( p[ i ] == '\n' )
+        {
+            return i;
+        }
     }
     return npos;
 }
@@ -135,14 +183,19 @@ void Buffer::relocate_()
 {
     size_t n = readableBytes();
     if ( n > 0 )
+    {
         std::memmove( buf_.data(), buf_.data() + readerIndex_, n );
+    }
     readerIndex_ = 0;
     writerIndex_ = n;
 }
 
 void Buffer::makeSpace_( size_t needed )
 {
-    if ( writableBytes() >= needed ) return;
+    if ( writableBytes() >= needed )
+    {
+        return;
+    }
 
     // 搬移后能不能放下
     if ( readerIndex_ + writableBytes() >= needed )

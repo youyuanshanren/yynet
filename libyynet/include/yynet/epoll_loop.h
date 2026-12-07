@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   EpollLoop：EventLoopBase 的 epoll() 实现（Linux 主力）。
+ * @file    epoll_loop.h
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #pragma once
 
 // EpollLoop：EventLoopBase 的 epoll() 实现（Linux 主力）。
@@ -10,12 +23,12 @@
 //
 // 非 Linux 平台 init() 返回 false，请改用 PollLoop 或 SelectLoop。
 
-#include "yynet/event_loop.h"
-
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+
+#include "yynet/event_loop.h"
 
 namespace yynet {
 
@@ -30,7 +43,7 @@ public:
     ~EpollLoop() override;
 
     bool init() override;
-    void run()  override;
+    void run() override;
     void stop() override;
 
     bool addHandler( const PollHandler& h ) override;
@@ -38,6 +51,7 @@ public:
     bool removeHandler( Socket::FdType fd ) override;
 
     void wakeup() override;
+
     bool isRunning() const override { return running_.load(); }
 
     // 挂一个定时器（ms 精度，到了之后执行 cb）
@@ -49,7 +63,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::atomic<bool> running_ { false };
-    int epollFd_ { -1 };   // Linux 下有效；其他平台保持 -1
+    int epollFd_ { -1 };  // Linux 下有效；其他平台保持 -1
 
     // 唤醒管道（eventfd 优先，退化 self-pipe）
     int wakeupR_ { -1 };

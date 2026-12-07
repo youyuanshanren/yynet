@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   TCP 客户端：connect 到远端，返回 TcpConnection。
+ * @file    tcp_client.h
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #pragma once
 
 #include <chrono>
@@ -17,11 +30,12 @@ namespace yynet {
 
 /************************************************************************
  * @brief   TCP 客户端：connect 到远端，返回 TcpConnection。
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
  *          支持自动重连（connect 失败或远端断开后按 interval 重试）。
  *          connect 是异步：调用后立即返回；真正连接成功后会触发
  *          ConnectionCallback，里面拿到 TcpConnection::Ptr。
- * @file    tcp_client.h
- * @date    2026-12-04
  ************************************************************************/
 class YYNET_API TcpClient
 {
@@ -37,11 +51,14 @@ public:
     bool connect( const std::string& ip, int port );
     void disconnect();
 
-    void setConnectionCallback( ConnectionCallback cb ) { connectionCb_ = std::move( cb ); }
+    void setConnectionCallback( ConnectionCallback cb )
+    {
+        connectionCb_ = std::move( cb );
+    }
 
     void setReconnect( bool enable, int intervalMs = 3000 )
     {
-        reconnect_ = enable;
+        reconnect_           = enable;
         reconnectIntervalMs_ = intervalMs;
     }
 
@@ -55,12 +72,12 @@ private:
     void scheduleReconnect_();
 
     EventLoopBase* loop_;
-    SocketAddress  peer_;
-    Socket         sock_;
-    bool           connecting_ { false };
-    bool           connected_  { false };
-    bool           reconnect_  { true };
-    int            reconnectIntervalMs_ { 3000 };
+    SocketAddress peer_;
+    Socket sock_;
+    bool connecting_ { false };
+    bool connected_ { false };
+    bool reconnect_ { true };
+    int reconnectIntervalMs_ { 3000 };
 
     ConnectionCallback connectionCb_;
 

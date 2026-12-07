@@ -1,15 +1,29 @@
 /************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
  * @brief   Unix Domain Socket demo：子进程做 server，父进程做 client。
  * @file    demo_unix_socket.cpp
- * @date    2026-12-04
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
  ************************************************************************/
-#include "yynet/unix_socket.h"
 
+/************************************************************************
+ * @brief   Unix Domain Socket demo：子进程做 server，父进程做 client。
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
 #include <cstring>
 #include <iostream>
-#include <thread>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
+
+#include "yynet/unix_socket.h"
 
 int main()
 {
@@ -32,8 +46,8 @@ int main()
         auto conn = srv.accept();
         std::cout << "[server] accepted\n";
 
-        char buf[1024] = {};
-        ssize_t n = conn.recv( buf, sizeof(buf) );
+        char buf[ 1024 ] = {};
+        ssize_t n        = conn.recv( buf, sizeof( buf ) );
         if ( n > 0 )
         {
             std::cout << "[server] recv: " << buf << "\n";
@@ -55,8 +69,8 @@ int main()
 
     cli.send( "uds hello", 9 );
 
-    char buf[1024] = {};
-    ssize_t n = cli.recv( buf, sizeof(buf) );
+    char buf[ 1024 ] = {};
+    ssize_t n        = cli.recv( buf, sizeof( buf ) );
     std::cout << "[client] recv echo: " << buf << " (" << n << " bytes)\n";
 
     int status = 0;

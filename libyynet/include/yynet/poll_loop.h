@@ -1,3 +1,16 @@
+/************************************************************************
+ * @copyright Copyright (c) 2026
+ *            All rights reserved.
+ * **********************************************************************
+ * @brief   PollLoop：EventLoopBase 的 poll() 实现。
+ * @file    poll_loop.h
+ * @author  yongliang.wang (youyuanshanren@163.com)
+ * @version 0.0.1
+ * @date    2026-12-07
+ * **********************************************************************
+ * @remarks
+ ************************************************************************/
+
 #pragma once
 
 // PollLoop：EventLoopBase 的 poll() 实现。
@@ -5,12 +18,12 @@
 // 比 epoll() 差：每次 poll 都要拷贝全部 pollfd 到内核，O(N)。
 // Linux/macOS/QNX/Android 都可用。接口完全对齐 EpollLoop。
 
-#include "yynet/event_loop.h"
-
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+
+#include "yynet/event_loop.h"
 
 namespace yynet {
 
@@ -25,7 +38,7 @@ public:
     ~PollLoop() override;
 
     bool init() override;
-    void run()  override;
+    void run() override;
     void stop() override;
 
     bool addHandler( const PollHandler& h ) override;
@@ -33,6 +46,7 @@ public:
     bool removeHandler( Socket::FdType fd ) override;
 
     void wakeup() override;
+
     bool isRunning() const override { return running_.load(); }
 
     TimerId addTimer( int64_t delayMs, std::function<void()> cb );
