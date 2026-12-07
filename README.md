@@ -35,7 +35,16 @@ yynet/
 │   ├── src/                      # 实现
 │   └── platform/qnx/             # QNX 兼容修复头
 ├── demo/                         # 示例程序（BUILD_DEMO=ON）
-├── tests/                        # 自测程序（BUILD_TESTS=ON）
+├── catch_test/                   # 单元测试（Catch2，BUILD_TESTS=ON）
+│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件
+│   └── test_yynet.cpp            # 全量用例（Linux / Android 通用）
+├── third_party/                  # 第三方单头库
+│   └── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+├── tools/                        # 辅助脚本（与 yytools 一致）
+│   ├── format_all.py             # 批量 clang-format + cmake-format
+│   ├── search_chinese_literal.py # 中文注释扫描
+│   ├── .clang-format             # C/C++ 格式配置
+│   └── cmake-format.json         # CMake 格式配置
 ├── scripts/
 │   ├── package.sh                # 预编译产物打包（与 yytools 一致）
 │   └── pkg/                      # 集成包模板（CMakeLists / README / Config）
@@ -50,7 +59,7 @@ yynet/
 |---|---|---|
 | `YYNET_BUILD_SHARED` | OFF | ON 构建 `libyynet.so`，OFF 构建 `libyynet.a` |
 | `BUILD_DEMO` | OFF | 构建 `demo/` 下的示例 |
-| `BUILD_TESTS` | OFF | 构建 `tests/yynet_selftest` 并注册 ctest |
+| `BUILD_TESTS` | OFF | 构建 `catch_test/` 并注册 ctest |
 | `YYNET_USE_SELECT` | OFF | 强制使用 select 退化实现 |
 
 ### Linux host
@@ -70,8 +79,8 @@ cmake -S . -B build-android-arm64 \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
     -DBUILD_DEMO=ON -DBUILD_TESTS=ON
 cmake --build build-android-arm64 -j$(nproc)
-adb push build-android-arm64/tests/yynet_selftest /data/local/tmp/
-adb shell "chmod +x /data/local/tmp/yynet_selftest && /data/local/tmp/yynet_selftest"
+adb push build-android-arm64/catch_test/test_yynet /data/local/tmp/
+adb shell "chmod +x /data/local/tmp/test_yynet && /data/local/tmp/test_yynet"
 ```
 
 ### QNX aarch64
@@ -128,7 +137,7 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ## 三端构建 / 自测状态
 
-| 平台 | 构建 | 自测（yynet_selftest） |
+| 平台 | 构建 | 自测（test_yynet） |
 |---|---|---|
 | Linux x86_64  | ✅ 库 + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
 | Android arm64 | ✅ 库 + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP（Raw ping、SNTP 受设备环境限制） |
@@ -178,13 +187,13 @@ ep->cancelTimer(id);
 
 完整可运行示例见 `demo/demo_event_loop.cpp`（`epoll` / `poll` / `select` 三种后端）。
 
-## 自测（yynet_selftest）
+## 自测（test_yynet）
 
-`tests/selftest.cpp` 逐个类做功能验证，Linux 与 Android 通用：
+`catch_test/test_yynet.cpp` 逐个类做功能验证，Linux 与 Android 通用：
 
 ```bash
-./yynet_selftest              # 全部用例
-./yynet_selftest tcp udp ws   # 只跑指定用例
+./test_yynet                  # 全部用例
+./test_yynet tcp udp ws       # 只跑指定用例
 # 退出码 0 表示全部 PASS；SKIP 表示环境不支持（如无外网的 SNTP）
 ```
 
@@ -245,6 +254,6 @@ int64_t now = yynet::SntpClient::adjustedNowMs(r);   // 已对齐的系统时间
 | demo_broadcast | UDP 广播 |
 | demo_unix_socket | Unix Domain Socket |
 | demo_event_loop | 同一个 echo server 演示 epoll / poll / select 三种后端 |
-| tests/yynet_selftest | 逐类自测（Linux / Android 通用） |
+| catch_test/test_yynet | 逐类自测（Linux / Android 通用） |
 
 更完整的各模块 API 用法见 [docs/使用说明.md](docs/使用说明.md)。

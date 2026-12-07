@@ -63,8 +63,16 @@ yynet/
 │   ├── src/                      # 实现
 │   └── platform/qnx/             # QNX 兼容修复头（qnx_gpp_fix.h 等）
 ├── demo/                         # 示例程序（BUILD_DEMO=ON）
-├── tests/                        # 自测程序（BUILD_TESTS=ON）
-│   └── selftest.cpp              # 逐类功能验证
+├── catch_test/                   # 单元测试（Catch2，BUILD_TESTS=ON）
+│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件
+│   └── test_yynet.cpp            # 逐类功能验证（Linux / Android 通用）
+├── third_party/                  # 第三方单头库
+│   └── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+├── tools/                        # 辅助脚本（与 yytools 一致）
+│   ├── format_all.py             # 批量 clang-format + cmake-format
+│   ├── search_chinese_literal.py # 中文注释扫描
+│   ├── .clang-format             # C/C++ 格式配置
+│   └── cmake-format.json         # CMake 格式配置
 ├── scripts/
 │   ├── package.sh                # 预编译产物打包（与 yytools 一致）
 │   └── pkg/                      # 集成包模板（CMakeLists / README / Config）
