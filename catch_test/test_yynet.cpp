@@ -2,25 +2,18 @@
  * @copyright Copyright (c) 2026
  *            All rights reserved.
  * **********************************************************************
- * @brief   yynet 自测程序：逐个类做功能验证，Linux / Android 通用。
- * @file    selftest.cpp
+ * @brief   yynet 单元测试：基于 Catch2 覆盖所有 API（对齐 yytools/catch_test 模式）
+ * @file    test_yynet.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
  * @version 0.0.1
  * @date    2026-12-07
  * **********************************************************************
  * @remarks
- ************************************************************************/
+ *   对齐 yytools 的 catch_test 目录结构：用 Catch2 覆盖 yynet 全部 API，
+ *   demo/ 仅作使用示例。环境不支持（如无外网时 SNTP）的用例通过 INFO 记录为
+ *   SKIP，不计入失败，保持与旧 selftest 的 SKIP 语义一致。
+ * ************************************************************************/
 
-/************************************************************************
- * @brief   yynet 自测程序：逐个类做功能验证，Linux / Android 通用。
- * @date    2026-12-07
- * **********************************************************************
- * @remarks
- *   ./yynet_selftest           全部用例
- *   ./yynet_selftest tcp udp   只跑指定用例
- * 退出码 0 全部通过；非 0 表示有 FAIL。
- * SKIP 表示环境不支持（如无外网时 SNTP），不计入失败。
- ************************************************************************/
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -59,40 +52,37 @@
 
 using namespace yynet;
 
-// ---------------- 结果统计 ----------------
-static int g_pass = 0;
-static int g_fail = 0;
-static int g_skip = 0;
+#define CATCH_CONFIG_MAIN
+#include "catch.hpp"
 
+// ---------------- 结果统计（沿用旧 selftest 的 PASS/SKIP 输出语义） ----------------
 static void check( const std::string& name,
                    bool ok,
                    const std::string& detail = "" )
 {
+    std::string msg = name;
+    if ( !detail.empty() )
+    {
+        msg += "  -> " + detail;
+    }
     if ( ok )
     {
-        ++g_pass;
-        std::cout << "  [PASS] " << name << "\n";
+        INFO( "  [PASS] " << msg );
     }
     else
     {
-        ++g_fail;
-        std::cout << "  [FAIL] " << name
-                  << ( detail.empty() ? "" : "  -> " + detail ) << "\n";
+        FAIL( msg );
     }
-    std::cout.flush();
 }
 
 static void skip( const std::string& name, const std::string& why )
 {
-    ++g_skip;
-    std::cout << "  [SKIP] " << name << "  -> " << why << "\n";
-    std::cout.flush();
+    INFO( "  [SKIP] " << name << "  -> " << why );
 }
 
 static void section( const std::string& s )
 {
-    std::cout << "\n== " << s << " ==\n";
-    std::cout.flush();
+    INFO( "== " << s << " ==" );
 }
 
 static int64_t nowMs()
@@ -128,7 +118,7 @@ static void testBuffer()
            b.readableBytes() == 5,
            "readable=" + std::to_string( b.readableBytes() ) );
     check( "peek", std::string( b.peek(), 5 ) == "hello" );
-    check( "totalCapacity", b.totalCapacity() >= 5 );
+    check( "totalCapacity", b.totalCapacity()>= 5 );
     check( "writableBytes",
            b.writableBytes() == b.totalCapacity() - b.readableBytes() );
     b.append( std::string( "\r\nworld" ) );
@@ -154,7 +144,7 @@ static void testBuffer()
     Buffer c( 8 );
     c.reserve( 4096 );
     check( "reserve",
-           c.totalCapacity() >= 4096,
+           c.totalCapacity()>= 4096,
            "cap=" + std::to_string( c.totalCapacity() ) );
 
     char* w = c.writable();
@@ -305,7 +295,7 @@ static bool runLoopCase( EventLoopBase& loop,
     h1.onRead = [ & ]()
     {
         char c;
-        while ( ::read( p1[ 0 ], &c, 1 ) > 0 )
+        while ( ::read( p1[ 0 ], &c, 1 )> 0 )
         {
             ++r1;
         }
@@ -316,7 +306,7 @@ static bool runLoopCase( EventLoopBase& loop,
     std::this_thread::sleep_for( std::chrono::milliseconds( 60 ) );
 
     ::write( p1[ 1 ], "ab", 2 );
-    bool okRead = waitFor( [ & ]() { return r1.load() >= 2; }, 2000 );
+    bool okRead = waitFor( [ & ]() { return r1.load()>= 2; }, 2000 );
     check(
         name + " read callback", okRead, "r1=" + std::to_string( r1.load() ) );
 
@@ -327,7 +317,7 @@ static bool runLoopCase( EventLoopBase& loop,
     h2.onRead = [ & ]()
     {
         char c;
-        while ( ::read( p2[ 0 ], &c, 1 ) > 0 )
+        while ( ::read( p2[ 0 ], &c, 1 )> 0 )
         {
             ++r2;
         }
@@ -335,7 +325,7 @@ static bool runLoopCase( EventLoopBase& loop,
     check( name + " addHandler (cross-thread)", loop.addHandler( h2 ) );
     std::this_thread::sleep_for( std::chrono::milliseconds( 80 ) );
     ::write( p2[ 1 ], "z", 1 );
-    bool okRead2 = waitFor( [ & ]() { return r2.load() >= 1; }, 2000 );
+    bool okRead2 = waitFor( [ & ]() { return r2.load()>= 1; }, 2000 );
     check( name + " cross-thread read",
            okRead2,
            "r2=" + std::to_string( r2.load() ) );
@@ -357,7 +347,7 @@ static bool runLoopCase( EventLoopBase& loop,
             check( name + " cancelTimer", pl->cancelTimer( id ) );
         }
         bool okTimer =
-            waitFor( [ & ]() { return timerFired.load() >= 1; }, 2000 );
+            waitFor( [ & ]() { return timerFired.load()>= 1; }, 2000 );
         check( name + " timer fired", okTimer );
         check( name + " timer cancelled", !timerCancelFired.load() );
     }
@@ -372,7 +362,7 @@ static bool runLoopCase( EventLoopBase& loop,
     std::this_thread::sleep_for( std::chrono::milliseconds( 60 ) );
     check( name + " updateHandler",
            loop.updateHandler( p1[ 1 ], PollEvent::kWrite ) );
-    bool okWrite = waitFor( [ & ]() { return writes.load() > 0; }, 2000 );
+    bool okWrite = waitFor( [ & ]() { return writes.load()> 0; }, 2000 );
     check( name + " write callback", okWrite );
 
     loop.removeHandler( p1[ 0 ] );
@@ -484,12 +474,12 @@ static void testTcp()
 
     std::thread runner( [ & ]() { loop.run(); } );
 
-    bool connReady = waitFor( [ & ]() { return conns.load() >= 1; }, 3000 );
+    bool connReady = waitFor( [ & ]() { return conns.load()>= 1; }, 3000 );
     check( "server got connection", connReady );
     check( "server.connectionCount",
            countWhileActive.load() == 1,
            "count=" + std::to_string( countWhileActive.load() ) );
-    check( "peer port recorded", peerPort.load() > 0 );
+    check( "peer port recorded", peerPort.load()> 0 );
     check( "server conn isConnected", connConnected.load() );
     // 连接存活窗口很短（回调后立刻关闭），用回调里采样的结果判断
     check( "client.isConnected", clientConn.load() );
@@ -751,7 +741,7 @@ static void testUnixSocket()
             }
             char buf[ 128 ] = {};
             ssize_t n       = conn.recv( buf, sizeof( buf ) );
-            if ( n > 0 )
+            if ( n> 0 )
             {
                 serverRecv.assign( buf, static_cast<size_t>( n ) );
                 conn.send( "echo:", 5 );
@@ -794,7 +784,7 @@ static void testHeartbeat()
     std::atomic<int> hits { 0 };
     Heartbeat hb( 150, [ & ]() { ++hits; }, 50 );
     check( "start", ( hb.start(), hb.isRunning() ) );
-    bool fired = waitFor( [ & ]() { return hits.load() >= 1; }, 2000 );
+    bool fired = waitFor( [ & ]() { return hits.load()>= 1; }, 2000 );
     check( "timeout fired", fired, "hits=" + std::to_string( hits.load() ) );
 
     // reset 后不应马上再触发
@@ -882,7 +872,7 @@ static void testWebSocket()
 
     std::thread runner( [ & ]() { loop.run(); } );
 
-    bool ok = waitFor( [ & ]() { return step.load() >= 3; }, 8000 );
+    bool ok = waitFor( [ & ]() { return step.load()>= 3; }, 8000 );
     check( "ws text roundtrip",
            textReply == "ws:ws-hi",
            "reply=[" + textReply + "]" );
@@ -939,7 +929,7 @@ static void testIfaceInfo()
     check( "loopback present", hasLoopback );
     check( "names non-empty", hasName );
     check(
-        "addr parsed", withAddr > 0, "withAddr=" + std::to_string( withAddr ) );
+        "addr parsed", withAddr> 0, "withAddr=" + std::to_string( withAddr ) );
 
     auto ipv4s = IfaceInfo::localIpv4s();
     check( "localIpv4s",
@@ -1000,6 +990,7 @@ static void testIfaceInfo()
 #endif
 }
 
+// ---------------- 网卡 / IP 路由 ----------------
 static void testNetUtil()
 {
     section( "NetUtil" );
@@ -1053,7 +1044,7 @@ static void testNetUtil()
             loIndex = i.index;
         }
     }
-    if ( loIndex >= 0 )
+    if ( loIndex>= 0 )
     {
         Socket listener( AF_INET, SOCK_STREAM, 0 );
         listener.setReuseAddr();
@@ -1070,7 +1061,7 @@ static void testNetUtil()
         bool connected = ::connect( s.fd(), lo.addr(), lo.addrLen() ) == 0;
         check( "connect via bound iface",
                connected,
-               connected ? "" : std::string( std::strerror( errno ) ) );
+               connected ? std::string() : std::string( std::strerror( errno ) ) );
         if ( connected )
         {
             Socket::FdType cfd = listener.accept( nullptr );
@@ -1101,12 +1092,12 @@ static void testNetUtil()
                     break;
                 }
             }
-            if ( globIndex >= 0 )
+            if ( globIndex>= 0 )
             {
                 break;
             }
         }
-        if ( globIndex >= 0 )
+        if ( globIndex>= 0 )
         {
             Socket s3( AF_INET, SOCK_STREAM, 0 );
             check( "bindToIfaceAddress(global)",
@@ -1122,7 +1113,7 @@ static void testNetUtil()
         bool viaIface = NetUtil::connectViaIface( s4, lo, loIndex );
         check( "connectViaIface(lo)",
                viaIface,
-               viaIface ? "" : std::string( std::strerror( errno ) ) );
+               viaIface ? std::string() : std::string( std::strerror( errno ) ) );
         if ( viaIface )
         {
             Socket::FdType cfd = listener.accept( nullptr );
@@ -1151,7 +1142,7 @@ static void testPing()
     if ( r.ok )
     {
         check( "rtt sane",
-               r.rttMs >= 0 && r.rttMs < 1000,
+               r.rttMs>= 0 && r.rttMs < 1000,
                "rtt=" + std::to_string( r.rttMs ) );
     }
 
@@ -1225,7 +1216,7 @@ static void testPing()
         } );
     cont.startContinuous( "127.0.0.1", 100, 3, 1000 );
     check( "startContinuous running", cont.isRunning() );
-    bool gotHit = waitFor( [ & ]() { return hits.load() >= 1; }, 5000 );
+    bool gotHit = waitFor( [ & ]() { return hits.load()>= 1; }, 5000 );
     check( "continuous callback",
            gotHit,
            "hits=" + std::to_string( hits.load() ) );
@@ -1249,107 +1240,107 @@ static void testSntp()
         return;
     }
     check( "sntp ok",
-           r.ok && r.utcMs > 1700000000000LL,
+           r.ok && r.utcMs> 1700000000000LL,
            "utcMs=" + std::to_string( r.utcMs ) );
     check( "rtt sane",
-           r.rttMs >= 0 && r.rttMs < 3000,
+           r.rttMs>= 0 && r.rttMs < 3000,
            "rtt=" + std::to_string( r.rttMs ) );
 
     int64_t adjusted = SntpClient::adjustedNowMs( r );
     int64_t diff     = adjusted - r.utcMs;
     check( "adjustedNowMs",
-           diff >= -2000 && diff <= 5000,
+           diff>= -2000 && diff <= 5000,
            "diff=" + std::to_string( diff ) );
 }
 
-// ---------------- main ----------------
-int main( int argc, char** argv )
+// ---------------- Catch2 TEST_CASE 包装（每组测试归入一个用例，覆盖全部 API） ----------------
+TEST_CASE( "Buffer" )
 {
-    std::set<std::string> only;
-    for ( int i = 1; i < argc; ++i )
-    {
-        only.insert( argv[ i ] );
-    }
-
-    auto want = [ & ]( const char* n )
-    { return only.empty() || only.count( n ) > 0; };
-
-    std::cout << "=== yynet selftest ===\n";
-
-    if ( want( "buffer" ) )
-    {
-        testBuffer();
-    }
-    if ( want( "addr" ) )
-    {
-        testSocketAddress();
-    }
-    if ( want( "socket" ) )
-    {
-        testSocket();
-    }
-    if ( want( "epoll" ) )
-    {
-        testEpollLoop();
-    }
-    if ( want( "poll" ) )
-    {
-        testPollLoop();
-    }
-    if ( want( "select" ) )
-    {
-        testSelectLoop();
-    }
-    if ( want( "tcp" ) )
-    {
-        testTcp();
-    }
-    if ( want( "udp" ) )
-    {
-        testUdp();
-    }
-    if ( want( "mcast" ) )
-    {
-        testMulticastBroadcast();
-    }
-    if ( want( "mcastrx" ) )
-    {
-        testMulticastReceive();
-    }
-    if ( want( "bcastrx" ) )
-    {
-        testBroadcastReceive();
-    }
-    if ( want( "uds" ) )
-    {
-        testUnixSocket();
-    }
-    if ( want( "heartbeat" ) )
-    {
-        testHeartbeat();
-    }
-    if ( want( "ws" ) )
-    {
-        testWebSocket();
-    }
-    if ( want( "iface" ) )
-    {
-        testIfaceInfo();
-    }
-    if ( want( "netutil" ) )
-    {
-        testNetUtil();
-    }
-    if ( want( "ping" ) )
-    {
-        testPing();
-    }
-    if ( want( "sntp" ) )
-    {
-        testSntp();
-    }
-
-    std::cout << "\n=== summary: PASS=" << g_pass << " FAIL=" << g_fail
-              << " SKIP=" << g_skip << " ===\n";
-    return g_fail == 0 ? 0 : 1;
+    testBuffer();
 }
+
+TEST_CASE( "SocketAddress" )
+{
+    testSocketAddress();
+}
+
+TEST_CASE( "Socket" )
+{
+    testSocket();
+}
+
+TEST_CASE( "EventLoop EpollLoop" )
+{
+    testEpollLoop();
+}
+
+TEST_CASE( "EventLoop PollLoop" )
+{
+    testPollLoop();
+}
+
+TEST_CASE( "EventLoop SelectLoop" )
+{
+    testSelectLoop();
+}
+
+TEST_CASE( "TcpServer / TcpClient / TcpConnection" )
+{
+    testTcp();
+}
+
+TEST_CASE( "UdpServer / UdpClient" )
+{
+    testUdp();
+}
+
+TEST_CASE( "UdpMulticast / UdpBroadcast" )
+{
+    testMulticastBroadcast();
+}
+
+TEST_CASE( "UdpMulticast 收包" )
+{
+    testMulticastReceive();
+}
+
+TEST_CASE( "UdpBroadcast 收包" )
+{
+    testBroadcastReceive();
+}
+
+TEST_CASE( "UnixSocket" )
+{
+    testUnixSocket();
+}
+
+TEST_CASE( "Heartbeat" )
+{
+    testHeartbeat();
+}
+
+TEST_CASE( "WsServer / WsClient" )
+{
+    testWebSocket();
+}
+
+TEST_CASE( "IfaceInfo" )
+{
+    testIfaceInfo();
+}
+
+TEST_CASE( "NetUtil" )
+{
+    testNetUtil();
+}
+
+TEST_CASE( "Ping" )
+{
+    testPing();
+}
+
+TEST_CASE( "SntpClient" )
+{
+    testSntp();
+}
+

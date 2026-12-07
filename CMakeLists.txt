@@ -12,7 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ---- 构建开关 ----
 option(YYNET_BUILD_SHARED "Build yynet as a shared library (default: static)" OFF)
 option(BUILD_DEMO         "Build demo executables"                           OFF)
-option(BUILD_TESTS        "Build self-test executable"                       OFF)
+option(BUILD_TESTS        "Build Catch2 unit tests"                           OFF)
 option(YYNET_USE_SELECT   "Force select() fallback even on Linux"            OFF)
 
 # ---- 库 ----
@@ -23,8 +23,8 @@ if(BUILD_DEMO)
     add_subdirectory(demo)
 endif()
 
-# ---- 自测 ----
+# ---- Catch2 单元测试 ----
 if(BUILD_TESTS)
     enable_testing()
-    add_subdirectory(tests)
+    add_subdirectory(catch_test)
 endif()

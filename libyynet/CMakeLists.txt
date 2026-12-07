@@ -20,6 +20,7 @@ set(YYNET_SOURCES
     src/websocket.cpp
     src/iface_info.cpp
     src/net_util.cpp
+    src/network_information.cpp
     src/ping.cpp
     src/sntp.cpp)
 
@@ -46,6 +47,7 @@ set(YYNET_HEADERS
     include/yynet/websocket.h
     include/yynet/iface_info.h
     include/yynet/net_util.h
+    include/yynet/network_information.h
     include/yynet/ping.h
     include/yynet/sntp.h)
 

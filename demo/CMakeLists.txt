@@ -6,6 +6,7 @@ set(YYNET_DEMO_SOURCES
     demo_unix_socket.cpp
     demo_tcp_heartbeat.cpp
     demo_event_loop.cpp
+    demo_network_information.cpp
 )
 
 foreach(src ${YYNET_DEMO_SOURCES})
