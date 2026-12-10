@@ -22,7 +22,11 @@ set(YYNET_SOURCES
     src/net_util.cpp
     src/network_information.cpp
     src/ping.cpp
-    src/sntp.cpp)
+    src/sntp.cpp
+    src/email_message.cpp
+    src/smtp_client.cpp
+    src/imap_client.cpp
+    src/email_service.cpp)
 
 set(YYNET_HEADERS
     include/yynet/export.h
@@ -49,7 +53,11 @@ set(YYNET_HEADERS
     include/yynet/net_util.h
     include/yynet/network_information.h
     include/yynet/ping.h
-    include/yynet/sntp.h)
+    include/yynet/sntp.h
+    include/yynet/email_message.h
+    include/yynet/smtp_client.h
+    include/yynet/imap_client.h
+    include/yynet/email_service.h)
 
 # ---- 库目标 ----
 if(YYNET_BUILD_SHARED)
@@ -91,6 +99,13 @@ endif()
 
 # ---- 平台依赖 ----
 find_package(Threads QUIET)
+
+# OpenSSL（用于 SMTP SSL/TLS）
+find_package(OpenSSL QUIET)
+if(OPENSSL_FOUND)
+    target_compile_definitions(yynet PUBLIC YYNET_HAVE_OPENSSL)
+    target_link_libraries(yynet PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 if(WIN32)
     target_link_libraries(yynet PUBLIC ws2_32)
