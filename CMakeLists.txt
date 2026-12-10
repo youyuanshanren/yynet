@@ -14,9 +14,16 @@ option(YYNET_BUILD_SHARED "Build yynet as a shared library (default: static)" OF
 option(BUILD_DEMO         "Build demo executables"                           OFF)
 option(BUILD_TESTS        "Build Catch2 unit tests"                           OFF)
 option(YYNET_USE_SELECT   "Force select() fallback even on Linux"            OFF)
+option(YYNET_BUILD_DOC    "Build Doxygen documentation (requires Doxygen installed)" OFF)
+option(YYNET_BUILD_DOC_PDF "Also generate PDF documentation (requires LaTeX)"       OFF)
 
 # ---- 库 ----
 add_subdirectory(libyynet)
+
+# ---- Doxygen 文档 ----
+if(YYNET_BUILD_DOC)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/docs/doxygen/generate_docs.cmake")
+endif()
 
 # ---- Demo ----
 if(BUILD_DEMO)

@@ -63,6 +63,27 @@ yynet/
 | `BUILD_DEMO` | OFF | 构建 `demo/` 下的示例 |
 | `BUILD_TESTS` | OFF | 构建 `catch_test/` 并注册 ctest |
 | `YYNET_USE_SELECT` | OFF | 强制使用 select 退化实现 |
+| `YYNET_BUILD_DOC` | OFF | 构建 Doxygen 帮助文档（需要本机安装 Doxygen，未安装时自动跳过） |
+| `YYNET_BUILD_DOC_PDF` | OFF | 同时生成 PDF 文档（需要本机安装 LaTeX/pdflatex） |
+
+### 帮助文档
+
+源码中已包含 Doxygen 风格的注释（`@brief` / `@param` / `@return` 等），可通过 Doxygen 生成 HTML 文档：
+
+```bash
+# 需要本机已安装 Doxygen（https://www.doxygen.nl/）
+cmake -S . -B build -DYYNET_BUILD_DOC=ON
+cmake --build build --target docs
+# 文档输出：build/docs/doxygen/html/index.html
+```
+
+生成 PDF 文档（需要本机安装 LaTeX，如 texlive 或 tectonic）：
+
+```bash
+cmake -S . -B build -DYYNET_BUILD_DOC=ON -DYYNET_BUILD_DOC_PDF=ON
+cmake --build build --target docs
+# PDF 输出：build/docs/doxygen/latex/refman.pdf
+```
 
 ### Linux host
 
