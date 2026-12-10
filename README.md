@@ -1,5 +1,7 @@
 # yynet
 
+[English](README.en.md) | [中文](README.md)
+
 轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) 三端。
 
 ## 目录结构
