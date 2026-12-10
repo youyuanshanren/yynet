@@ -280,3 +280,11 @@ int64_t now = yynet::SntpClient::adjustedNowMs(r);   // 已对齐的系统时间
 | catch_test/test_yynet | 逐类自测（Linux / Android 通用） |
 
 更完整的各模块 API 用法见 [docs/使用说明.md](docs/使用说明.md)。
+
+---
+
+## 打赏 / 赞助
+
+如果这个项目对你有帮助，欢迎扫码支持：
+
+![赞赏码](赞赏码.jpg)
