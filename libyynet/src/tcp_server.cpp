@@ -124,8 +124,8 @@ void TcpServer::handleAccept()
         Socket::FdType fd = listenFd_.accept( &peer );
         if ( fd == Socket::kInvalidFd )
         {
-            int err = errno;
-            if ( err == EAGAIN || err == EWOULDBLOCK )
+            int err = Socket::lastError();
+            if ( Socket::isWouldBlock( err ) )
             {
                 break;
             }

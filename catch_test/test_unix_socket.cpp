@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -55,16 +51,7 @@ using namespace yynet;
 // ---------------- UnixSocket ----------------
 static std::string udsPath()
 {
-    const char* candidates[] = { "/tmp", "/data/local/tmp", "." };
-    for ( const char* dir : candidates )
-    {
-        std::string p = std::string( dir ) + "/yynet_selftest.sock";
-        if ( ::access( dir, W_OK ) == 0 )
-        {
-            return p;
-        }
-    }
-    return "/tmp/yynet_selftest.sock";
+    return yynettest::tempPath( "yynet_selftest.sock" );
 }
 
 static void testUnixSocket()
@@ -72,7 +59,7 @@ static void testUnixSocket()
     section( "UnixSocket" );
 
     std::string path = udsPath();
-    ::unlink( path.c_str() );
+    yynettest::fdUnlink( path );
 
     UnixSocket server;
     check( "server.listen", server.listen( path ), path );
@@ -121,7 +108,7 @@ static void testUnixSocket()
 
     client.close();
     server.close();
-    ::unlink( path.c_str() );
+    yynettest::fdUnlink( path );
 }
 
 

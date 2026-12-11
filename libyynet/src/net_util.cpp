@@ -32,6 +32,7 @@
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #if defined( __linux__ )
 #include <linux/netlink.h>
@@ -186,7 +187,8 @@ bool NetUtil::defaultRoute( Route& out )
         {
             for ( auto& i : ifaces )
             {
-                if ( i.name == "lo" )
+                // 回环网卡不作为默认出口
+                if ( i.loopback )
                 {
                     continue;
                 }
@@ -249,8 +251,9 @@ std::string NetUtil::defaultIface()
 
 std::string NetUtil::outwardIp( const std::string& probe, int port )
 {
-    int fd = ::socket( AF_INET, SOCK_DGRAM, 0 );
-    if ( fd < 0 )
+    // 用 Socket 托管 fd，避免在 Windows 上误用 POSIX 的 ::close
+    Socket sock( AF_INET, SOCK_DGRAM, 0 );
+    if ( !sock.isValid() )
     {
         return {};
     }
@@ -259,25 +262,26 @@ std::string NetUtil::outwardIp( const std::string& probe, int port )
     dst.sin_port   = htons( static_cast<uint16_t>( port ) );
     if ( inet_pton( AF_INET, probe.c_str(), &dst.sin_addr ) != 1 )
     {
-        ::close( fd );
         return {};
     }
-    if ( ::connect( fd, reinterpret_cast<sockaddr*>( &dst ), sizeof( dst ) )
+    if ( ::connect( sock.fd(),
+                    reinterpret_cast<sockaddr*>( &dst ),
+                    sizeof( dst ) )
          < 0 )
     {
-        ::close( fd );
         return {};
     }
     sockaddr_in local {};
     socklen_t len = sizeof( local );
-    if ( ::getsockname( fd, reinterpret_cast<sockaddr*>( &local ), &len ) < 0 )
+    if ( ::getsockname( sock.fd(),
+                        reinterpret_cast<sockaddr*>( &local ),
+                        &len )
+         < 0 )
     {
-        ::close( fd );
         return {};
     }
     char ip[ INET_ADDRSTRLEN ] = {};
     inet_ntop( AF_INET, &local.sin_addr, ip, sizeof( ip ) );
-    ::close( fd );
     return ip;
 }
 

@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"

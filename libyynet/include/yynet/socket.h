@@ -17,17 +17,10 @@
 #include <cstdint>
 #include <string>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
 #include "yynet/socket_address.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <sys/socket.h>
-#include <sys/types.h>
-#endif
 
 namespace yynet {
 
@@ -287,6 +280,25 @@ public:
      ************************************************************************/
     static std::string errorString( int err );
 
+    /************************************************************************
+     * @brief   判断错误码是否表示"暂时不可用"
+     * @param   err 要判断的错误码
+     * @return  true 表示资源暂时不可用，应等待后重试
+     * **********************************************************************
+     * @remarks
+     *          POSIX 下为 EAGAIN / EWOULDBLOCK；
+     *          Windows 下为 WSAEWOULDBLOCK。
+     ************************************************************************/
+    static bool isWouldBlock( int err );
+    /************************************************************************
+     * @brief   判断错误码是否表示"被信号中断"
+     * @param   err 要判断的错误码
+     * @return  true 表示操作被中断
+     * **********************************************************************
+     * @remarks
+     *          POSIX 下为 EINTR；Windows 下为 WSAEINTR。
+     ************************************************************************/
+    static bool isInterrupted( int err );
 private:
     FdType fd_ { kInvalidFd };
 };

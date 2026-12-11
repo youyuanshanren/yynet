@@ -17,13 +17,7 @@
 #include <cstring>
 #include <utility>
 
-#if defined( _WIN32 )
-#include <winsock2.h>
-typedef int socklen_t;
-#else
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
+#include "yynet/compat.h"
 
 namespace yynet {
 
@@ -78,7 +72,7 @@ void TcpConnection::send( const void* data, size_t len )
                             flags );
         if ( n < 0 )
         {
-            if ( errno != EAGAIN && errno != EWOULDBLOCK )
+            if ( !Socket::isWouldBlock( Socket::lastError() ) )
             {
                 handleError();
                 return;
@@ -188,8 +182,8 @@ void TcpConnection::handleRead()
             return;
         }
         // n < 0
-        int err = errno;
-        if ( err == EAGAIN || err == EWOULDBLOCK )
+        int err = Socket::lastError();
+        if ( Socket::isWouldBlock( err ) )
         {
             break;
         }
@@ -228,8 +222,8 @@ void TcpConnection::handleWrite()
                         0 );
     if ( n < 0 )
     {
-        int err = errno;
-        if ( err == EAGAIN || err == EWOULDBLOCK )
+        int err = Socket::lastError();
+        if ( Socket::isWouldBlock( err ) )
         {
             return;
         }

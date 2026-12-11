@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -79,8 +75,8 @@ static void testMulticastReceive()
 {
     section( "UdpMulticast 收包" );
 
-    EpollLoop loop;
-    if ( !loop.init() )
+    auto loop = yynettest::makeEventLoop();
+    if ( !loop )
     {
         check( "loop init", false );
         return;
@@ -89,7 +85,7 @@ static void testMulticastReceive()
     const std::string kGroup = "239.0.0.10";
     const int kPort          = 19108;
 
-    UdpServer receiver( &loop );
+    UdpServer receiver( loop.get() );
     receiver.setReuseAddr();
     if ( !receiver.bind( "0.0.0.0", kPort ) )
     {
@@ -113,12 +109,12 @@ static void testMulticastReceive()
         {
             data.assign( d, n );
             got = true;
-            loop.stop();
+            loop->stop();
         } );
 
-    std::thread runner( [ & ]() { loop.run(); } );
+    std::thread runner( [ & ]() { loop->run(); } );
 
-    UdpClient sender( &loop );
+    UdpClient sender( loop.get() );
     sender.setMulticastLoopback( true );
     sender.setMulticastTTL( 1 );
     sender.bind( "0.0.0.0", 0 );
@@ -138,7 +134,7 @@ static void testMulticastReceive()
 
     if ( !ok )
     {
-        loop.stop();
+        loop->stop();
     }
     runner.join();
     sender.stop();

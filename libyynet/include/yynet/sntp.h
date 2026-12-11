@@ -18,15 +18,10 @@
 #include <string>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
 #include "yynet/socket_address.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 namespace yynet {
 

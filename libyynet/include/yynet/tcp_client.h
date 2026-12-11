@@ -155,7 +155,8 @@ private:
      * @brief   在事件循环上按设定间隔安排一次自动重连
      * **********************************************************************
      * @remarks
-     * 通过 EpollLoop 定时器实现，到期后使用保存的对端地址重新发起 connect
+     * 通过事件循环的定时器接口实现（EpollLoop / PollLoop 均支持），
+     * 到期后使用保存的对端地址重新发起 connect
      ************************************************************************/
     void scheduleReconnect_();
 
@@ -172,7 +173,7 @@ private:
     mutable std::mutex mtx_;
     TcpConnection::Ptr conn_;
 
-    EpollLoop::TimerId retryTimer_ { 0 };
+    EventLoopBase::TimerId retryTimer_ { 0 };
 };
 
 }  // namespace yynet

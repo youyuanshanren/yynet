@@ -1,6 +1,6 @@
 # yynet
 
-Lightweight cross-platform networking library. Single CMake project, C++17 standard, supports Linux / Android (arm64) / QNX (aarch64).
+Lightweight cross-platform networking library. Single CMake project, C++17 standard, supports Linux / Android (arm64) / QNX (aarch64) / Windows (x64).
 
 [English](README.en.md) | [中文](README.md)
 
@@ -15,9 +15,10 @@ yynet/
 │   ├── include/yynet/            # Public headers
 │   │   ├── socket.h              # Socket RAII wrapper
 │   │   ├── socket_address.h      # Address wrapper (IPv4/IPv6)
+│   │   ├── compat.h              # Platform compatibility layer (winsock2 / socklen_t / packed)
 │   │   ├── event_loop.h          # EventLoopBase + PollEvent / PollHandler
 │   │   ├── epoll_loop.h          # EpollLoop (Linux primary, EventLoop alias)
-│   │   ├── poll_loop.h           # PollLoop (POSIX poll)
+│   │   ├── poll_loop.h           # PollLoop (POSIX poll / Windows WSAPoll)
 │   │   ├── select_loop.h         # SelectLoop (POSIX select, fallback)
 │   │   ├── tcp_connection.h      # TCP connection
 │   │   ├── tcp_client.h          # TCP client
@@ -95,6 +96,31 @@ cmake -S . -B build-qnx-aarch64 \
 cmake --build build-qnx-aarch64 -j$(nproc)
 ```
 
+### Windows x64 (MSVC 2022)
+
+```powershell
+# Run from "x64 Native Tools Command Prompt for VS 2022", or call vcvars64.bat first
+cmake -S . -B build-win -G Ninja `
+    -DCMAKE_BUILD_TYPE=Debug `
+    -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-win
+ctest --test-dir build-win --output-on-failure
+```
+
+Windows notes:
+
+| Topic | Handling |
+|---|---|
+| Source encoding | Sources contain Chinese comments; CMake adds `/utf-8` for MSVC, otherwise the compiler decodes them as GBK and fails |
+| Sockets | Winsock2 (`ws2_32`); `Socket::FdType` is `SOCKET` on Windows and is never truncated to `int` |
+| Event loop | `PollLoop` (backed by `WSAPoll`) is the default; `EpollLoop::init()` returns false on Windows |
+| ICMP ping | Uses the system `IcmpSendEcho` API (`iphlpapi`), works for normal users without elevation; falls back to the system `ping` subprocess when the loopback address is unreachable |
+| NIC enumeration | Uses `GetAdaptersAddresses`; exposes name / IPv4 / IPv6 / link speed / prefix length |
+| Unix domain sockets | Requires Windows 10 1803+; the path must be absolute and a socket file **is created on disk** (an existing file is deleted before bind, and removed on close) |
+| `SO_REUSEPORT` | Not available on Windows; mapped to `SO_REUSEADDR` |
+| `SO_BINDTOIFINDEX` / `SO_BINDTODEVICE` | Linux only; the related tests are skipped automatically on Windows |
+| Timers | `addTimer / cancelTimer` were promoted to `EventLoopBase`, so Windows `PollLoop` supports them too |
+
 ## Install & Integration
 
 Same two integration methods as yytools.
@@ -139,11 +165,12 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ## Three-Platform Build / Self-Test Status
 
-| Platform | Build | Self-test (test_yynet) |
+| Platform | Build | Self-test (ctest / test_yynet) |
 |---|---|---|
 | Linux x86_64  | ✅ Library + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
 | Android arm64 | ✅ Library + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP (Raw ping, SNTP limited by device environment) |
 | QNX aarch64   | ✅ Library + demos | Cross-compiles OK (no device run) |
+| Windows x64   | ✅ Library + demos | ✅ 15/15 test cases pass (MSVC 2022 + Ninja, Win10 19045) |
 
 ## Event Loops: epoll / poll / select
 
@@ -151,15 +178,15 @@ All three implementations inherit `EventLoopBase` with identical interfaces; bus
 
 ```cpp
 #include "yynet/event_loop.h"
-#include "yynet/epoll_loop.h"    // EpollLoop + using EventLoop = EpollLoop
-#include "yynet/poll_loop.h"     // PollLoop
+#include "yynet/epoll_loop.h"    // EpollLoop; EventLoop alias: Linux=EpollLoop, others=PollLoop
+#include "yynet/poll_loop.h"     // PollLoop (POSIX poll / Windows WSAPoll)
 #include "yynet/select_loop.h"   // SelectLoop
 ```
 
 | Implementation | fd scale | Poll cost | Use case |
 |---|---|---|---|
 | `EpollLoop` | 10k+ | O(ready) | Linux / Android primary, high-concurrency servers |
-| `PollLoop`  | Hundreds ~ thousands | O(N) | QNX / macOS, small-medium scale, no epoll |
+| `PollLoop`  | Hundreds ~ thousands | O(N) | QNX / macOS / Windows (`WSAPoll`), platforms without epoll |
 | `SelectLoop` | ≤ FD_SETSIZE | O(N) + memcpy | Cross-platform fallback, simple scenarios with few fds |
 
 Selection:
@@ -180,7 +207,7 @@ loop->addHandler(h);
 loop->run();   // Blocks until loop->stop()
 ```
 
-`EpollLoop` / `PollLoop` also support timers:
+`EpollLoop` / `PollLoop` also support timers (the API was promoted to the `EventLoopBase` base class):
 
 ```cpp
 auto id = ep->addTimer(1000, [](){ /* runs after 1s */ });

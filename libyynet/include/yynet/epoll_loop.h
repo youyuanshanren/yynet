@@ -29,6 +29,10 @@
 #include <memory>
 
 #include "yynet/event_loop.h"
+#if !defined( __linux__ )
+// 非 Linux 平台（Windows / QNX 等）没有 epoll，默认事件循环用 PollLoop。
+#include "yynet/poll_loop.h"
+#endif
 
 namespace yynet {
 
@@ -131,7 +135,7 @@ public:
      * @remarks
      * 内部采用小顶堆管理定时器
      ************************************************************************/
-    TimerId addTimer( int64_t delayMs, std::function<void()> cb );
+    TimerId addTimer( int64_t delayMs, std::function<void()> cb ) override;
 
     /************************************************************************
      * @brief   取消指定 id 的定时器
@@ -140,7 +144,7 @@ public:
      * **********************************************************************
      * @remarks
      ************************************************************************/
-    bool cancelTimer( TimerId id );
+    bool cancelTimer( TimerId id ) override;
 
 private:
     struct Impl;
@@ -154,6 +158,11 @@ private:
 };
 
 // 兼容别名：默认事件循环用 epoll
+#if defined( __linux__ )
 using EventLoop = EpollLoop;
+#else
+// Windows 上没有 epoll，PollLoop 走 WSAPoll；QNX 上走 poll(2)
+using EventLoop = PollLoop;
+#endif
 
 }  // namespace yynet

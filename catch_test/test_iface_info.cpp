@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -91,17 +87,29 @@ static void testIfaceInfo()
            "count=" + std::to_string( ipv4s.size() ) );
 
     // findByName / findByIndex
+    // 回环网卡名字各平台不同（Linux 是 lo，Windows 是 Loopback Pseudo-Interface），
+    // 这里按回环标志来找
     Iface loByName;
-    bool found = IfaceInfo::findByName( "lo", loByName );
-    check(
-        "findByName(lo)", found && loByName.loopback, "name=" + loByName.name );
+    bool found = false;
+    for ( const auto& i : ifaces )
+    {
+        if ( i.loopback )
+        {
+            loByName = i;
+            found = true;
+            break;
+        }
+    }
+    check( "find loopback iface",
+           found && loByName.loopback,
+           "name=" + loByName.name );
 
     if ( found )
     {
         Iface loByIdx;
-        check( "findByIndex(lo)",
+        check( "findByIndex(loopback)",
                IfaceInfo::findByIndex( loByName.index, loByIdx )
-                   && loByIdx.name == "lo" );
+                   && loByIdx.index == loByName.index );
     }
 
     // localIpv6s 不应包含 ::1

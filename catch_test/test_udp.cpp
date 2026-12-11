@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -57,15 +53,15 @@ static void testUdp()
 {
     section( "UdpServer / UdpClient" );
 
-    EpollLoop loop;
-    if ( !loop.init() )
+    auto loop = yynettest::makeEventLoop();
+    if ( !loop )
     {
         check( "loop init", false );
         return;
     }
 
-    UdpServer server( &loop );
-    UdpClient client( &loop );
+    UdpServer server( loop.get() );
+    UdpClient client( loop.get() );
 
     server.setRecvCallback(
         [ & ]( const char* data, size_t len, const SocketAddress& from )
@@ -82,14 +78,14 @@ static void testUdp()
         {
             reply.assign( data, len );
             got = true;
-            loop.stop();
+            loop->stop();
         } );
 
     check( "client.bind", client.bind( "127.0.0.1", 0 ) );
     check( "client.connect",
            client.connect( SocketAddress( "127.0.0.1", 19103 ) ) );
 
-    std::thread runner( [ & ]() { loop.run(); } );
+    std::thread runner( [ & ]() { loop->run(); } );
     std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
     check( "client.send", client.send( "udp-hi" ) );
 
@@ -100,7 +96,7 @@ static void testUdp()
 
     if ( !ok )
     {
-        loop.stop();
+        loop->stop();
     }
     runner.join();
     server.stop();

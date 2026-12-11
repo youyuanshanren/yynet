@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -73,13 +69,13 @@ static void testSocket()
                 return;
             }
             char buf[ 16 ] = {};
-            ::read( fd, buf, sizeof( buf ) );
-            ::write( fd, "pong", 4 );
-            ::close( fd );
+            yynettest::fdRead( fd, buf, sizeof( buf ) );
+            yynettest::fdWrite( fd, "pong", 4 );
+            yynettest::fdClose( fd );
             accepted = true;
         } );
 
-    int c = ::socket( AF_INET, SOCK_STREAM, 0 );
+    Socket::FdType c = ::socket( AF_INET, SOCK_STREAM, 0 );
     sockaddr_in sin {};
     sin.sin_family = AF_INET;
     sin.sin_port   = htons( 19101 );
@@ -89,13 +85,13 @@ static void testSocket()
     check( "connect(accept)", connected );
     if ( connected )
     {
-        ::write( c, "ping", 4 );
+        yynettest::fdWrite( c, "ping", 4 );
         char buf[ 16 ] = {};
-        ssize_t n      = ::read( c, buf, sizeof( buf ) );
+        ssize_t n      = yynettest::fdRead( c, buf, sizeof( buf ) );
         check( "echo via raw socket",
                n == 4 && std::string( buf, 4 ) == "pong" );
     }
-    ::close( c );
+    yynettest::fdClose( c );
     th.join();
     check( "accept handler ran", accepted.load() );
     listener.close();

@@ -20,15 +20,11 @@
 #include <string>
 #include <thread>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
+#include "yynet/socket.h"
 #include "yynet/socket_address.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 namespace yynet {
 
@@ -37,8 +33,10 @@ namespace yynet {
  * @date    2026-12-07
  * **********************************************************************
  * @remarks
- *          创建 RAW 或 DGRAM socket，发送 ICMP Echo Request，
+ *          POSIX：创建 RAW 或 DGRAM socket，发送 ICMP Echo Request，
  *          接收 Reply，并计算 RTT。
+ *          Windows：走系统 ICMP API（IcmpSendEcho，iphlpapi），普通用户
+ *          即可使用，无需 root / 管理员。
  *          典型用法（阻塞模式）：
  *            yynet::Ping ping;
  *            ping.init();
@@ -51,9 +49,9 @@ namespace yynet {
  *            ping.setCallback([](Ping::Result r){ ... });
  *            ping.startLoop();   // 起独立线程循环发
  *            // ... ping.stopLoop();
- *          注意：RAW socket 在 Android 上通常需要 root。QNX 也需要 root。
- *                普通用户下可以用 SOCK_DGRAM + IPPROTO_ICMP（某些系统可用），
- *                但很多内核禁止非 root 构造自定义 ICMP 包。
+ *          注意：POSIX 的 RAW socket 在 Android 上通常需要 root，QNX 也需要
+ *                root。普通用户下可以用 SOCK_DGRAM + IPPROTO_ICMP（某些系统
+ *                可用），但很多内核禁止非 root 构造自定义 ICMP 包。
  *          建议：如果本进程没有 CAP_NET_RAW，Ping 会 fallback 到
  *                "调用系统 ping 命令" 子进程方式（subprocess mode）。
  ************************************************************************/
@@ -165,6 +163,7 @@ public:
 
 private:
     // ICMP 协议细节
+    YYNET_PACK_BEGIN
     struct IcmpEcho
     {
         uint8_t type;  // 8
@@ -181,7 +180,8 @@ private:
          * 私有的 IcmpEcho 结构用于构造 ICMP Echo 包，packed
          * 避免编译器插入填充字节。
          ************************************************************************/
-    } __attribute__( ( packed ) );
+    } YYNET_PACKED;
+    YYNET_PACK_END
 
     /************************************************************************
      * @brief   计算 ICMP 报文的校验和
@@ -213,12 +213,14 @@ private:
     bool tryInitDgram_();
 
     /************************************************************************
-     * @brief   通过原生 ICMP socket 执行一次 ping
+     * @brief   通过原生 ICMP 通道执行一次 ping
      * @param   target 目标主机或 IP
      * @param   timeoutMs 超时时间，单位毫秒
      * @return  包含 RTT 与 TTL 的 ping 结果
      * **********************************************************************
      * @remarks
+     * POSIX：RAW/DGRAM socket 自收发；
+     * Windows：IcmpSendEcho（iphlpapi）。
      ************************************************************************/
     Result pingOnceRaw_( const std::string& target, int timeoutMs );
 
@@ -234,7 +236,16 @@ private:
     Result pingOnceSubprocess_( const std::string& target, int timeoutMs );
 
     Mode mode_;
-    int fd_ { -1 };
+
+    // POSIX 下是 ICMP socket fd；Windows 下不使用（恒为 kInvalidFd）
+    Socket::FdType fd_ { Socket::kInvalidFd };
+
+    // Windows：系统 ICMP 通道（IcmpCreateFile/IcmpSendEcho）是否可用
+    bool icmpApi_ { false };
+
+    // 是否已经初始化过（Windows 上 fd_ 恒为无效，不能用 fd_ 判断）
+    bool inited_ { false };
+
     std::atomic<bool> running_ { false };
     uint16_t nextSeq_ { 0 };
     uint16_t ident_ { 0 };

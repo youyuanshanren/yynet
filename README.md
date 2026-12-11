@@ -2,7 +2,7 @@
 
 [English](README.en.md) | [中文](README.md)
 
-轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) 三端。
+轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) / Windows (x64) 四端。
 
 ## 目录结构
 
@@ -15,9 +15,10 @@ yynet/
 │   ├── include/yynet/            # 对外头文件
 │   │   ├── socket.h              # Socket RAII 封装
 │   │   ├── socket_address.h      # 地址封装（IPv4/IPv6）
+│   │   ├── compat.h              # 跨平台兼容层（winsock2 / socklen_t / packed 等）
 │   │   ├── event_loop.h          # EventLoopBase + PollEvent / PollHandler
 │   │   ├── epoll_loop.h          # EpollLoop（Linux 主力，EventLoop 别名）
-│   │   ├── poll_loop.h           # PollLoop（POSIX poll）
+│   │   ├── poll_loop.h           # PollLoop（POSIX poll / Windows WSAPoll）
 │   │   ├── select_loop.h         # SelectLoop（POSIX select，退化方案）
 │   │   ├── tcp_connection.h      # TCP 连接
 │   │   ├── tcp_client.h          # TCP 客户端
@@ -116,6 +117,31 @@ cmake -S . -B build-qnx-aarch64 \
 cmake --build build-qnx-aarch64 -j$(nproc)
 ```
 
+### Windows x64（MSVC 2022）
+
+```powershell
+# 需要 "x64 Native Tools Command Prompt for VS 2022"，或先执行 vcvars64.bat
+cmake -S . -B build-win -G Ninja `
+    -DCMAKE_BUILD_TYPE=Debug `
+    -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-win
+ctest --test-dir build-win --output-on-failure
+```
+
+Windows 适配说明：
+
+| 项目 | 处理方式 |
+|---|---|
+| 源码编码 | 源码含中文注释，CMake 对 MSVC 统一加 `/utf-8`，否则按 GBK 解码导致编译错误 |
+| 套接字 | Winsock2（`ws2_32`），`Socket::FdType` 在 Windows 下为 `SOCKET`，不再截断成 `int` |
+| 事件循环 | 默认 `PollLoop`（走 `WSAPoll`）；`EpollLoop` 在 Windows 上 `init()` 返回 false |
+| ICMP Ping | 走系统 `IcmpSendEcho`（`iphlpapi`），普通用户即可用，无需管理员；回环地址不通时自动退化到系统 `ping` 子进程 |
+| 网卡枚举 | 走 `GetAdaptersAddresses`，可读出网卡名 / IPv4 / IPv6 / 链路速度 / 前缀长度 |
+| Unix Domain Socket | 需要 Windows 10 1803 及以上；路径必须是绝对路径，且**会在磁盘上创建套接字文件**（bind 前会先删除同名旧文件，close 时删除） |
+| `SO_REUSEPORT` | Windows 无此选项，映射为 `SO_REUSEADDR` |
+| `SO_BINDTOIFINDEX` / `SO_BINDTODEVICE` | Linux 专有，Windows 上相关测试自动 SKIP |
+| 定时器 | `addTimer / cancelTimer` 已提升到 `EventLoopBase`，Windows 的 `PollLoop` 同样支持 |
+
 ## 安装与集成
 
 与 yytools 相同的两种集成方式。
@@ -160,11 +186,12 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ## 三端构建 / 自测状态
 
-| 平台 | 构建 | 自测（test_yynet） |
+| 平台 | 构建 | 自测（ctest / test_yynet） |
 |---|---|---|
 | Linux x86_64  | ✅ 库 + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
 | Android arm64 | ✅ 库 + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP（Raw ping、SNTP 受设备环境限制） |
 | QNX aarch64   | ✅ 库 + demos | 交叉编译通过（无设备运行） |
+| Windows x64   | ✅ 库 + demos | ✅ 15/15 用例通过（MSVC 2022 + Ninja，Win10 19045） |
 
 ## 事件循环：epoll / poll / select
 
@@ -172,15 +199,15 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ```cpp
 #include "yynet/event_loop.h"
-#include "yynet/epoll_loop.h"    // EpollLoop + using EventLoop = EpollLoop
-#include "yynet/poll_loop.h"     // PollLoop
+#include "yynet/epoll_loop.h"    // EpollLoop；EventLoop 别名：Linux=EpollLoop，其它平台=PollLoop
+#include "yynet/poll_loop.h"     // PollLoop（POSIX poll / Windows WSAPoll）
 #include "yynet/select_loop.h"   // SelectLoop
 ```
 
 | 实现 | fd 规模 | 每次轮询成本 | 适用场景 |
 |---|---|---|---|
 | `EpollLoop` | 10k+ | O(就绪数) | Linux / Android 主力，高并发服务 |
-| `PollLoop`  | 几百 ~ 几千 | O(N) | QNX / macOS，中小规模、无 epoll |
+| `PollLoop`  | 几百 ~ 几千 | O(N) | QNX / macOS / Windows（`WSAPoll`），无 epoll 的平台 |
 | `SelectLoop` | ≤ FD_SETSIZE | O(N) + memcpy | 跨平台兜底、fd 很少的简单场景 |
 
 选择方式：
@@ -201,7 +228,7 @@ loop->addHandler(h);
 loop->run();   // 阻塞直到 loop->stop()
 ```
 
-`EpollLoop` / `PollLoop` 还支持定时器：
+`EpollLoop` / `PollLoop` 还支持定时器（接口已提升到 `EventLoopBase` 基类）：
 
 ```cpp
 auto id = ep->addTimer(1000, [](){ /* 1s 后执行 */ });
@@ -277,6 +304,7 @@ int64_t now = yynet::SntpClient::adjustedNowMs(r);   // 已对齐的系统时间
 | demo_broadcast | UDP 广播 |
 | demo_unix_socket | Unix Domain Socket |
 | demo_event_loop | 同一个 echo server 演示 epoll / poll / select 三种后端 |
+| demo_network_information | 网络状态探测（在线 / 站点限制） |
 | catch_test/test_yynet | 逐类自测（Linux / Android 通用） |
 
 更完整的各模块 API 用法见 [docs/使用说明.md](docs/使用说明.md)。

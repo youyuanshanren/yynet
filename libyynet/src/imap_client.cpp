@@ -27,6 +27,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -40,12 +41,22 @@ namespace yynet {
 
 namespace {
 
-void setSocketTimeout( int fd, int timeoutMs )
+void setSocketTimeout( Socket::FdType fd, int timeoutMs )
 {
 #if defined( _WIN32 )
-    DWORD tv = timeoutMs;
-    ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof( tv ) );
-    ::setsockopt( fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof( tv ) );
+    // Windows 的 SO_RCVTIMEO/SO_SNDTIMEO 取 DWORD 毫秒数，
+    // setsockopt 的第 4 个参数固定是 const char*，必须强转。
+    DWORD tv = static_cast<DWORD>( timeoutMs );
+    ::setsockopt( fd,
+                  SOL_SOCKET,
+                  SO_RCVTIMEO,
+                  reinterpret_cast<const char*>( &tv ),
+                  sizeof( tv ) );
+    ::setsockopt( fd,
+                  SOL_SOCKET,
+                  SO_SNDTIMEO,
+                  reinterpret_cast<const char*>( &tv ),
+                  sizeof( tv ) );
 #else
     struct timeval tv;
     tv.tv_sec  = timeoutMs / 1000;
@@ -95,14 +106,14 @@ ImapClient::~ImapClient()
         SSL_CTX_free( static_cast<SSL_CTX*>( sslCtx_ ) );
 #endif
     }
-    if ( fd_ >= 0 )
+    if ( fd_ != Socket::kInvalidFd )
     {
 #if defined( _WIN32 )
         ::closesocket( fd_ );
 #else
         ::close( fd_ );
 #endif
-        fd_ = -1;
+        fd_ = Socket::kInvalidFd;
     }
 }
 
@@ -147,7 +158,7 @@ bool ImapClient::connect( int timeoutMs )
             error_ = "SSL_new failed";
             return false;
         }
-        if ( !SSL_set_fd( static_cast<SSL*>( ssl_ ), fd_ ) )
+        if ( !SSL_set_fd( static_cast<SSL*>( ssl_ ), static_cast<int>( fd_ ) ) )
         {
             error_ = "SSL_set_fd failed";
             return false;

@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -56,23 +52,15 @@ static void testTcp()
 {
     section( "TcpServer / TcpClient / TcpConnection" );
 
-    EpollLoop loop;
-#if defined( __linux__ )
-    if ( !loop.init() )
+    auto loop = yynettest::makeEventLoop();
+    if ( !loop )
     {
         check( "loop init", false );
         return;
     }
-#else
-    if ( !loop.init() )
-    {
-        check( "loop init", false );
-        return;
-    }
-#endif
 
-    TcpServer server( &loop );
-    TcpClient client( &loop );
+    TcpServer server( loop.get() );
+    TcpClient client( loop.get() );
 
     std::atomic<int> conns { 0 };
     std::atomic<int> peerPort { 0 };
@@ -120,7 +108,7 @@ static void testTcp()
     check( "client.connect", client.connect( "127.0.0.1", 19102 ) );
     check( "client.peerAddress", client.peerAddress().port() == 19102 );
 
-    std::thread runner( [ & ]() { loop.run(); } );
+    std::thread runner( [ & ]() { loop->run(); } );
 
     bool connReady = waitFor( [ & ]() { return conns.load()>= 1; }, 3000 );
     check( "server got connection", connReady );
@@ -137,7 +125,7 @@ static void testTcp()
            ok && reply == "echo:tcp-hi",
            "reply=[" + reply + "]" );
 
-    loop.stop();
+    loop->stop();
     runner.join();
     server.stop();
     client.disconnect();

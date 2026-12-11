@@ -16,7 +16,8 @@
 // PollLoop：EventLoopBase 的 poll() 实现。
 // 比 select() 好：无 FD_SETSIZE 限制、内核直接返回「有事件的 fd」数组。
 // 比 epoll() 差：每次 poll 都要拷贝全部 pollfd 到内核，O(N)。
-// Linux/macOS/QNX/Android 都可用。接口完全对齐 EpollLoop。
+// Linux/macOS/QNX/Android 走 poll(2)；Windows 走 WSAPoll（Vista 起）。
+// 接口完全对齐 EpollLoop。
 
 #include <atomic>
 #include <cstdint>
@@ -53,7 +54,7 @@ public:
      * @return  true 表示初始化成功；false 表示失败
      * **********************************************************************
      * @remarks
-     * Linux、macOS、QNX、Android 平台均可用
+     * Linux、macOS、QNX、Android 平台均可用；Windows 走 WSAPoll。
      ************************************************************************/
     bool init() override;
 
@@ -104,7 +105,7 @@ public:
      * @brief   唤醒阻塞在 poll() 中的线程
      * **********************************************************************
      * @remarks
-     * 内部通过唤醒管道实现
+     * POSIX 下用 pipe；Windows 下用一对已连接的 loopback socket。
      ************************************************************************/
     void wakeup() override;
 
@@ -124,7 +125,7 @@ public:
      * **********************************************************************
      * @remarks
      ************************************************************************/
-    TimerId addTimer( int64_t delayMs, std::function<void()> cb );
+    TimerId addTimer( int64_t delayMs, std::function<void()> cb ) override;
 
     /************************************************************************
      * @brief   取消指定 id 的定时器
@@ -133,16 +134,16 @@ public:
      * **********************************************************************
      * @remarks
      ************************************************************************/
-    bool cancelTimer( TimerId id );
+    bool cancelTimer( TimerId id ) override;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::atomic<bool> running_ { false };
 
-    // wakeup pipe
-    int wakeupR_ { -1 };
-    int wakeupW_ { -1 };
+    // wakeup 通道：POSIX 是 pipe 两端，Windows 是已连接 socket 对的两端
+    Socket::FdType wakeupR_ { Socket::kInvalidFd };
+    Socket::FdType wakeupW_ { Socket::kInvalidFd };
 };
 
 }  // namespace yynet

@@ -55,14 +55,13 @@ bool TcpClient::connect( const SocketAddress& peer )
         handleConnect();
         return true;
     }
-    int err = errno;
+    // Windows 的 socket 错误在 WSAGetLastError()，不是 errno
+    int err = Socket::lastError();
 #if defined( _WIN32 )
-    if ( err == WSAEINPROGRESS )
-    {
-        err = EINPROGRESS;
-    }
-#endif
+    if ( err != WSAEINPROGRESS && err != WSAEWOULDBLOCK )
+#else
     if ( err != EINPROGRESS && err != EAGAIN && err != EWOULDBLOCK )
+#endif
     {
         // 立即失败
         if ( reconnect_ )
@@ -99,13 +98,10 @@ bool TcpClient::connect( const std::string& ip, int port )
 void TcpClient::disconnect()
 {
     reconnect_ = false;
-    if ( auto ep = dynamic_cast<EpollLoop*>( loop_ ) )
+    if ( retryTimer_ != 0 )
     {
-        if ( retryTimer_ != 0 )
-        {
-            ep->cancelTimer( retryTimer_ );
-            retryTimer_ = 0;
-        }
+        loop_->cancelTimer( retryTimer_ );
+        retryTimer_ = 0;
     }
 
     if ( sock_.isValid() )
@@ -189,19 +185,16 @@ void TcpClient::handleConnect()
 
 void TcpClient::scheduleReconnect_()
 {
-    if ( auto ep = dynamic_cast<EpollLoop*>( loop_ ) )
+    if ( retryTimer_ != 0 )
     {
-        if ( retryTimer_ != 0 )
-        {
-            ep->cancelTimer( retryTimer_ );
-        }
-        retryTimer_ = ep->addTimer( reconnectIntervalMs_,
-                                    [ this ]()
-                                    {
-                                        retryTimer_ = 0;
-                                        connect( peer_ );
-                                    } );
+        loop_->cancelTimer( retryTimer_ );
     }
+    retryTimer_ = loop_->addTimer( reconnectIntervalMs_,
+                                   [ this ]()
+                                   {
+                                       retryTimer_ = 0;
+                                       connect( peer_ );
+                                   } );
 }
 
 }  // namespace yynet

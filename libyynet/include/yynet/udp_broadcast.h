@@ -15,14 +15,9 @@
 
 #include <string>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/socket.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 namespace yynet {
 

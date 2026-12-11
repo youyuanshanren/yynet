@@ -127,6 +127,11 @@ bool Socket::setReusePort()
 #if defined( SO_REUSEPORT )
     int v = 1;
     return setOption( SOL_SOCKET, SO_REUSEPORT, &v, sizeof( v ) );
+#elif defined( _WIN32 )
+    // Windows 没有 SO_REUSEPORT，语义上用 SO_REUSEADDR 近似：
+    // 允许多个套接字绑定到同一个本地地址端口
+    int v = 1;
+    return setOption( SOL_SOCKET, SO_REUSEADDR, &v, sizeof( v ) );
 #else
     return false;
 #endif
@@ -269,6 +274,22 @@ std::string Socket::errorString( int err )
 #endif
 #endif
     return oss.str();
+}
+bool Socket::isWouldBlock( int err )
+{
+#if defined( _WIN32 )
+    return err == WSAEWOULDBLOCK || err == WSAETIMEDOUT;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK;
+#endif
+}
+bool Socket::isInterrupted( int err )
+{
+#if defined( _WIN32 )
+    return err == WSAEINTR;
+#else
+    return err == EINTR;
+#endif
 }
 
 }  // namespace yynet

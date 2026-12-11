@@ -353,13 +353,16 @@ void EpollLoop::run()
                 {
                     break;
                 }
+                // 注意：top 指向 timerMap 里的 TimerEntry，erase 会把它销毁，
+                // 所以必须先把要用的字段取出来，再 erase。
+                bool cancelled = top->cancelled;
+                cb            = std::move( top->cb );
                 impl_->timerHeap.pop();
                 impl_->timerMap.erase( top->id );
-                if ( top->cancelled )
+                if ( cancelled )
                 {
                     continue;  // 已取消，不执行
                 }
-                cb = std::move( top->cb );
             }
             if ( cb )
             {

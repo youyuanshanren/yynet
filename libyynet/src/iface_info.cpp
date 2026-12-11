@@ -16,6 +16,7 @@
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <utility>
 
 #if defined( _WIN32 )
 // Win32：GetAdaptersAddresses
@@ -30,10 +31,56 @@
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
 namespace yynet {
+
+#if defined( _WIN32 )
+namespace {
+
+/************************************************************************
+ * @brief   把 UTF-16 字符串转成 UTF-8
+ * @param   ws 待转换的宽字符串，可为 nullptr
+ * @return  转换后的 UTF-8 字符串
+ * **********************************************************************
+ * @remarks
+ * Windows 的 GetAdaptersAddresses 用 UTF-16 字符串，而 yynet 统一用 UTF-8。
+ ************************************************************************/
+std::string wideToUtf8( const wchar_t* ws )
+{
+    if ( ws == nullptr || *ws == L'\0' )
+    {
+        return {};
+    }
+    int n = ::WideCharToMultiByte( CP_UTF8,
+                                   0,
+                                   ws,
+                                   -1,
+                                   nullptr,
+                                   0,
+                                   nullptr,
+                                   nullptr );
+    if ( n <= 1 )
+    {
+        return {};
+    }
+    std::string out;
+    out.resize( static_cast<size_t>( n - 1 ) );
+    ::WideCharToMultiByte( CP_UTF8,
+                           0,
+                           ws,
+                           -1,
+                           &out[ 0 ],
+                           n,
+                           nullptr,
+                           nullptr );
+    return out;
+}
+
+}  // namespace
+#endif
 
 // ------------ 公共入口 ------------
 
@@ -47,7 +94,8 @@ bool IfaceInfo::list( std::vector<Iface>& out )
         return true;
     }
 #endif
-    // 回退：getifaddrs()（POSIX 通用：QNX、Android、macOS）
+    // 回退：Windows 走 GetAdaptersAddresses，
+    //        POSIX 走 getifaddrs()（QNX、Android、macOS）
     return listFromGetifaddrs( out );
 }
 
@@ -148,8 +196,97 @@ std::string IfaceInfo::firstGlobalIpv4()
 bool IfaceInfo::listFromGetifaddrs( std::vector<Iface>& out )
 {
 #if defined( _WIN32 )
-    // Windows 走 GetAdaptersAddresses，在 list() 里会单独处理
-    return false;
+    // ---------------- Windows：GetAdaptersAddresses ----------------
+    ULONG bufSize = 16 * 1024;
+    std::vector<uint8_t> buf( bufSize );
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST
+                  | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG rc = ::GetAdaptersAddresses( AF_UNSPEC,
+                                       flags,
+                                       nullptr,
+                                       reinterpret_cast<IP_ADAPTER_ADDRESSES*>(
+                                           buf.data() ),
+                                       &bufSize );
+    if ( rc == ERROR_BUFFER_OVERFLOW )
+    {
+        buf.resize( bufSize );
+        rc = ::GetAdaptersAddresses( AF_UNSPEC,
+                                    flags,
+                                    nullptr,
+                                    reinterpret_cast<IP_ADAPTER_ADDRESSES*>(
+                                        buf.data() ),
+                                    &bufSize );
+    }
+    if ( rc != NO_ERROR )
+    {
+        return false;
+    }
+
+    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>( buf.data() );
+    for ( auto* ad = adapters; ad != nullptr; ad = ad->Next )
+    {
+        Iface it;
+        // 名称：优先用可读名（Ethernet / Wi-Fi ...），退回到适配器 GUID
+        it.name = wideToUtf8( ad->FriendlyName );
+        if ( it.name.empty() )
+        {
+            it.name = ad->AdapterName ? ad->AdapterName : "";
+        }
+        it.index    = static_cast<int>( ad->IfIndex );
+        it.up       = ( ad->OperStatus == IfOperStatusUp );
+        it.running  = ( ad->OperStatus == IfOperStatusUp );
+        it.loopback = ( ad->IfType == IF_TYPE_SOFTWARE_LOOPBACK );
+        it.multicast = ( ( ad->Flags & IP_ADAPTER_NO_MULTICAST ) == 0 );
+        it.mtu      = static_cast<int>( ad->Mtu );
+        // 链路速率单位是 bit/s（Windows Vista+ 用 TransmitLinkSpeed /
+        // ReceiveLinkSpeed）；部分适配器返回 0，表示未知
+        if ( ad->TransmitLinkSpeed != 0
+             && ad->IfType != IF_TYPE_SOFTWARE_LOOPBACK )
+        {
+            it.speedMbps =
+                static_cast<uint32_t>( ad->TransmitLinkSpeed / 1000000ull );
+        }
+
+        for ( auto* ua = ad->FirstUnicastAddress; ua != nullptr;
+              ua = ua->Next )
+        {
+            const sockaddr* sa = ua->Address.lpSockaddr;
+            if ( sa == nullptr )
+            {
+                continue;
+            }
+            Iface::Addr a;
+            a.addr = SocketAddress(
+                sa, static_cast<socklen_t>( ua->Address.iSockaddrLength ) );
+            a.prefixLen = ua->OnLinkPrefixLength;
+
+            // Windows 不直接给广播地址，用前缀长度反推
+            if ( a.addr.isIpv4() && a.prefixLen > 0 && a.prefixLen <= 32 )
+            {
+                uint32_t ipv4 = 0;
+                std::memcpy( &ipv4,
+                             &reinterpret_cast<const sockaddr_in*>( sa )
+                                  ->sin_addr,
+                             sizeof( ipv4 ) );
+                uint32_t mask = ( a.prefixLen == 0 )
+                                    ? 0u
+                                    : ( 0xFFFFFFFFu << ( 32 - a.prefixLen ) );
+                uint32_t bcast = ipv4 | ~mask;
+                sockaddr_in b {};
+                b.sin_family      = AF_INET;
+                b.sin_port        = 0;
+                b.sin_addr.s_addr = htonl( bcast );
+                a.broadcast       = SocketAddress(
+                    reinterpret_cast<const sockaddr*>( &b ),
+                    static_cast<socklen_t>( sizeof( b ) ) );
+            }
+
+            it.addrs.push_back( a );
+        }
+
+        out.push_back( std::move( it ) );
+    }
+    return !out.empty();
 #else
     struct ifaddrs* head = nullptr;
     if ( ::getifaddrs( &head ) != 0 || !head )

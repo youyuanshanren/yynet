@@ -121,7 +121,7 @@ void UdpClient::handleRead()
                                         &fromLen );
         if ( n < 0 )
         {
-            if ( errno == EAGAIN || errno == EWOULDBLOCK )
+            if ( Socket::isWouldBlock( Socket::lastError() ) )
             {
                 break;
             }

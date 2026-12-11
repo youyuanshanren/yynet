@@ -16,19 +16,8 @@
 #include <cstdint>
 #include <string>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#include <ws2tcpip.h>
-typedef int socklen_t;
-#else
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#endif
 
 namespace yynet {
 

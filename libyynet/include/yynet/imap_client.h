@@ -31,6 +31,7 @@
 
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
+#include "yynet/socket.h"
 
 namespace yynet {
 
@@ -219,7 +220,7 @@ private:
     uint16_t port_;
     bool useSsl_;
 
-    int fd_ = -1;
+    Socket::FdType fd_ { Socket::kInvalidFd };
     void* sslCtx_ = nullptr;
     void* ssl_ = nullptr;
 

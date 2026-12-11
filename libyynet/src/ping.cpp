@@ -2,7 +2,7 @@
  * @copyright Copyright (c) 2026
  *            All rights reserved.
  * **********************************************************************
- * @brief   RFC 1071 checksum
+ * @brief   ICMP Echo（Ping）客户端实现
  * @file    ping.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
  * @version 0.0.1
@@ -13,7 +13,6 @@
 
 #include "yynet/ping.h"
 
-#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -23,9 +22,24 @@
 #include <string>
 #include <thread>
 
+#include "yynet/compat.h"
+
 #if defined( _WIN32 )
+// IcmpCreateFile / IcmpSendEcho 声明在 IcmpAPI.h（iphlpapi.h 不会带出它）；
+// IPAddr 与 ICMP_ECHO_REPLY 声明在 IPExport.h。
+#include <IPExport.h>
+#include <IcmpAPI.h>
+#include <iphlpapi.h>
 #include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment( lib, "iphlpapi.lib" )
+
+// 老 SDK 里叫 IP_ECMP_ECHO_REPLY，新 SDK 改名 ICMP_ECHO_REPLY
+#if !defined( IP_ECMP_ECHO_REPLY )
+typedef ICMP_ECHO_REPLY IP_ECMP_ECHO_REPLY;
+#endif
 #else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -38,6 +52,42 @@
 #endif
 
 namespace yynet {
+#if defined( _WIN32 )
+/************************************************************************
+ * @brief   把 Windows ICMP 状态码翻译成可读文本
+ * @param   err GetLastError() 返回的状态码
+ * @return  可读的错误描述
+ * **********************************************************************
+ * @remarks
+ * IcmpSendEcho 失败时 GetLastError() 返回 IP_STATUS_* 系列状态码。
+ ************************************************************************/
+const char* icmpErrorText( DWORD err )
+{
+    switch ( err )
+    {
+        case IP_SUCCESS :
+            return "success";
+        case IP_DEST_NET_UNREACHABLE :
+            return "destination network unreachable";
+        case IP_DEST_HOST_UNREACHABLE :
+            return "destination host unreachable";
+        case IP_DEST_PROT_UNREACHABLE :
+            return "destination protocol unreachable";
+        case IP_DEST_PORT_UNREACHABLE :
+            return "destination port unreachable";
+        case IP_REQ_TIMED_OUT :
+            return "request timed out";
+        case IP_BAD_ROUTE :
+            return "bad route (no route to destination)";
+        case IP_TTL_EXPIRED_TRANSIT :
+            return "ttl expired in transit";
+        case IP_BAD_DESTINATION :
+            return "bad destination";
+        default :
+            return "unknown icmp error";
+    }
+}
+#endif
 
 // ---- RFC 1071 checksum ----
 
@@ -72,15 +122,45 @@ Ping::Ping( Mode mode )
 Ping::~Ping()
 {
     stopContinuous();
-    if ( fd_ >= 0 )
+    if ( fd_ != Socket::kInvalidFd )
     {
+#if defined( _WIN32 )
+        ::closesocket( fd_ );
+#else
         ::close( fd_ );
+#endif
+        fd_ = Socket::kInvalidFd;
     }
 }
 
 bool Ping::init()
 {
-    fd_ = -1;
+    inited_ = true;
+#if defined( _WIN32 )
+    fd_      = Socket::kInvalidFd;
+    icmpApi_ = false;
+    if ( mode_ == Mode::Subprocess )
+    {
+        return true;
+    }
+    // Windows 走系统 ICMP API（IcmpSendEcho），普通用户即可用，不需要特权
+    HANDLE h = ::IcmpCreateFile();
+    if ( h != INVALID_HANDLE_VALUE )
+    {
+        ::IcmpCloseHandle( h );
+        icmpApi_ = true;
+        // Windows 没有 SOCK_DGRAM + IPPROTO_ICMP，Dgram 退化为系统 ping
+        if ( mode_ == Mode::Dgram )
+        {
+            mode_ = Mode::Subprocess;
+        }
+        return true;
+    }
+    // 系统 ICMP 通道不可用，退化为系统 ping 子进程
+    mode_ = Mode::Subprocess;
+    return true;
+#else
+    fd_ = Socket::kInvalidFd;
     if ( mode_ == Mode::Subprocess )
     {
         return true;
@@ -102,14 +182,19 @@ bool Ping::init()
     // 退化到 subprocess
     mode_ = Mode::Subprocess;
     return true;
+#endif
 }
 
 bool Ping::tryInitRaw_()
 {
+#if defined( _WIN32 )
+    // Windows 不构造 RAW ICMP socket
+    return false;
+#else
     fd_ = ::socket( AF_INET, SOCK_RAW, IPPROTO_ICMP );
     if ( fd_ < 0 )
     {
-        fd_ = -1;
+        fd_ = Socket::kInvalidFd;
         return false;
     }
     // 超时
@@ -119,14 +204,19 @@ bool Ping::tryInitRaw_()
     int flags = ::fcntl( fd_, F_GETFL, 0 );
     ::fcntl( fd_, F_SETFL, flags | O_NONBLOCK );
     return true;
+#endif
 }
 
 bool Ping::tryInitDgram_()
 {
+#if defined( _WIN32 )
+    // Windows 没有 SOCK_DGRAM + IPPROTO_ICMP
+    return false;
+#else
     fd_ = ::socket( AF_INET, SOCK_DGRAM, IPPROTO_ICMP );
     if ( fd_ < 0 )
     {
-        fd_ = -1;
+        fd_ = Socket::kInvalidFd;
         return false;
     }
     struct timeval tv { 2, 0 };
@@ -134,18 +224,46 @@ bool Ping::tryInitDgram_()
     int flags = ::fcntl( fd_, F_GETFL, 0 );
     ::fcntl( fd_, F_SETFL, flags | O_NONBLOCK );
     return true;
+#endif
 }
 
 // ---- 单次 ping ----
 
 Ping::Result Ping::pingOnce( const std::string& target, int timeoutMs )
 {
-    if ( fd_ < 0 && mode_ != Mode::Subprocess )
+#if defined( _WIN32 )
+    // Windows 上 fd_ 恒为无效，用 inited_ 判断是否需要初始化
+    if ( !inited_ )
     {
         init();
     }
 
-    if ( mode_ == Mode::Subprocess || fd_ < 0 )
+    if ( mode_ == Mode::Subprocess || !icmpApi_ )
+    {
+        return pingOnceSubprocess_( target, timeoutMs );
+    }
+
+    Result r = pingOnceRaw_( target, timeoutMs );
+
+    // Auto 模式下系统 ICMP 通道失败（如目标是回环地址，IcmpSendEcho 无法
+    // 把 echo 请求路由到 127.0.0.1），退化到系统 ping 子进程
+    if ( !r.ok && mode_ == Mode::Auto )
+    {
+        Result s = pingOnceSubprocess_( target, timeoutMs );
+        if ( s.ok )
+        {
+            return s;
+        }
+    }
+
+    return r;
+#else
+    if ( fd_ == Socket::kInvalidFd && mode_ != Mode::Subprocess )
+    {
+        init();
+    }
+
+    if ( mode_ == Mode::Subprocess || fd_ == Socket::kInvalidFd )
     {
         return pingOnceSubprocess_( target, timeoutMs );
     }
@@ -159,6 +277,7 @@ Ping::Result Ping::pingOnce( const std::string& target, int timeoutMs )
     }
 
     return r;
+#endif
 }
 
 Ping::Result Ping::pingOnceRaw_( const std::string& target, int timeoutMs )
@@ -187,6 +306,45 @@ Ping::Result Ping::pingOnceRaw_( const std::string& target, int timeoutMs )
         ::freeaddrinfo( ai );
     }
 
+#if defined( _WIN32 )
+    // ---- Windows：系统 ICMP API ----
+    HANDLE h = ::IcmpCreateFile();
+    if ( h == INVALID_HANDLE_VALUE )
+    {
+        r.err = "IcmpCreateFile failed";
+        return r;
+    }
+
+    // 负载里带上 seq，便于对端/回包校验
+    char sendBuf[ 16 ] = {};
+    uint16_t seq = nextSeq_;
+    std::memcpy( sendBuf, &seq, sizeof( seq ) );
+
+    IP_ECMP_ECHO_REPLY reply {};
+    DWORD ret = ::IcmpSendEcho( h,
+                                dst.sin_addr.s_addr,
+                                sendBuf,
+                                static_cast<WORD>( sizeof( sendBuf ) ),
+                                nullptr,
+                                &reply,
+                                sizeof( reply ),
+                                static_cast<DWORD>( timeoutMs ) );
+    if ( ret == 0 )
+    {
+        DWORD err = ::GetLastError();
+        ::IcmpCloseHandle( h );
+        r.err = std::string( "icmp failed: " ) + icmpErrorText( err )
+              + " (" + std::to_string( err ) + ")";
+        return r;
+    }
+    ::IcmpCloseHandle( h );
+
+    r.ok    = true;
+    r.rttMs = static_cast<int>( reply.RoundTripTime );
+    r.ttl   = static_cast<int>( reply.Options.Ttl );
+    return r;
+#else
+    // ---- POSIX：RAW / DGRAM ICMP socket ----
     // 构造 echo request
     IcmpEcho req {};
     req.type      = 8;
@@ -280,6 +438,7 @@ Ping::Result Ping::pingOnceRaw_( const std::string& target, int timeoutMs )
 
     r.err = "timeout";
     return r;
+#endif
 }
 
 Ping::Result Ping::pingOnceSubprocess_( const std::string& target,
@@ -290,11 +449,23 @@ Ping::Result Ping::pingOnceSubprocess_( const std::string& target,
     r.seq    = ++nextSeq_;
     r.ident  = ident_;
 
-    // 调系统 ping：-c 1 只发一次，-W timeout
+    // 调系统 ping
+#if defined( _WIN32 )
+    // Windows：-n 1 只发一次，-w 是超时毫秒数
+    std::string cmd = "ping -n 1 -w "
+                      + std::to_string( timeoutMs ) + " " + target + " 2>&1";
+#else
+    // -c 1 只发一次，-W timeout（秒）
     std::string cmd = "ping -c 1 -W "
                       + std::to_string( ( timeoutMs + 999 ) / 1000 ) + " "
                       + target + " 2>&1";
-    FILE* pipe      = ::popen( cmd.c_str(), "r" );
+#endif
+#if defined( _WIN32 )
+    // MSVC 的 C++ 模式下不提供 POSIX 名字，只有 _popen / _pclose
+    FILE* pipe = ::_popen( cmd.c_str(), "r" );
+#else
+    FILE* pipe = ::popen( cmd.c_str(), "r" );
+#endif
     if ( !pipe )
     {
         r.err = "popen failed";
@@ -307,7 +478,11 @@ Ping::Result Ping::pingOnceSubprocess_( const std::string& target,
     {
         output += buf;
     }
+#if defined( _WIN32 )
+    int st = ::_pclose( pipe );
+#else
     int st = ::pclose( pipe );
+#endif
 #if defined( _WIN32 )
     int exitCode = ( st == 0 ) ? 0 : 1;
 #else
@@ -317,14 +492,55 @@ Ping::Result Ping::pingOnceSubprocess_( const std::string& target,
     if ( exitCode == 0 )
     {
         r.ok = true;
-        // 从输出里抠 rtt：形如 "time=12.3 ms"
-        auto pos = output.find( "time=" );
-        if ( pos != std::string::npos )
+        // 从输出里抠 rtt。系统 ping 的输出格式随语言而变，且 Windows 下
+        // 小于 1ms 时会打印成 "time<1ms"（没有等号），因此：
+        //   1) 先按 "time=" / "time<" / "时间=" / "时间<" 精确匹配；
+        //   2) 匹配不到时，退化为"找第一处 Nms"，从 ms 往前回扫数字。
+        static const char* kKeys[] = { "time=", "time<", "时间=", "时间<" };
+        for ( const char* key : kKeys )
         {
-            pos += 5;
+            auto pos = output.find( key );
+            if ( pos == std::string::npos )
+            {
+                continue;
+            }
+            pos += std::strlen( key );
             char* end = nullptr;
             double ms = std::strtod( output.c_str() + pos, &end );
-            r.rttMs   = static_cast<int>( ms );
+            if ( end != output.c_str() + pos )
+            {
+                r.rttMs = static_cast<int>( ms );
+                break;
+            }
+        }
+        if ( r.rttMs < 0 )
+        {
+            auto pos = output.find( "ms" );
+            if ( pos != std::string::npos )
+            {
+                // 从 "ms" 往前回扫数字（含小数点）
+                size_t end = pos;
+                size_t beg = end;
+                while ( beg > 0 )
+                {
+                    char c = output[ beg - 1 ];
+                    if ( ( c >= '0' && c <= '9' ) || c == '.' )
+                    {
+                        --beg;
+                        continue;
+                    }
+                    break;
+                }
+                if ( beg < end )
+                {
+                    char* endp = nullptr;
+                    double ms = std::strtod( output.c_str() + beg, &endp );
+                    if ( endp != output.c_str() + beg )
+                    {
+                        r.rttMs = static_cast<int>( ms );
+                    }
+                }
+            }
         }
     }
     else
@@ -346,10 +562,17 @@ void Ping::startContinuous( const std::string& target,
                             int timeoutMs )
 {
     stopContinuous();
-    if ( fd_ < 0 )
+#if defined( _WIN32 )
+    if ( !inited_ )
     {
         init();
     }
+#else
+    if ( fd_ == Socket::kInvalidFd )
+    {
+        init();
+    }
+#endif
 
     running_.store( true );
     workThread_ = std::thread(

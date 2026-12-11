@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -57,15 +53,15 @@ static void testWebSocket()
 {
     section( "WsServer / WsClient" );
 
-    EpollLoop loop;
-    if ( !loop.init() )
+    auto loop = yynettest::makeEventLoop();
+    if ( !loop )
     {
         check( "loop init", false );
         return;
     }
 
-    WsServer server( &loop );
-    WsClient client( &loop );
+    WsServer server( loop.get() );
+    WsClient client( loop.get() );
 
     std::atomic<int> step { 0 };
     std::string textReply, binReply, textAfterPing;
@@ -119,13 +115,13 @@ static void testWebSocket()
                 textAfterPing = msg;
                 step          = 3;
                 c->sendClose( 1000, "bye" );
-                loop.stop();
+                loop->stop();
             }
         } );
 
     check( "client.connect", client.connect( "127.0.0.1", 19105 ) );
 
-    std::thread runner( [ & ]() { loop.run(); } );
+    std::thread runner( [ & ]() { loop->run(); } );
 
     bool ok = waitFor( [ & ]() { return step.load()>= 3; }, 8000 );
     check( "ws text roundtrip",
@@ -146,7 +142,7 @@ static void testWebSocket()
 
     if ( !ok )
     {
-        loop.stop();
+        loop->stop();
     }
     runner.join();
     client.disconnect();

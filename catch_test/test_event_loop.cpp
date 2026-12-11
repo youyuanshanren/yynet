@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -64,18 +60,17 @@ static bool runLoopCase( EventLoopBase& loop,
         return false;
     }
 
-    int p1[ 2 ], p2[ 2 ];
-    if ( ::pipe( p1 ) != 0 || ::pipe( p2 ) != 0 )
+    Socket::FdType p1[ 2 ], p2[ 2 ];
+    if ( !yynettest::makePipe( p1[ 0 ], p1[ 1 ] ) || !yynettest::makePipe( p2[ 0 ], p2[ 1 ] ) )
     {
         check( name + " pipe", false );
         return false;
     }
 
     // 事件循环要求 fd 非阻塞，否则回调里循环 read 会卡死
-    for ( int fd : { p1[ 0 ], p2[ 0 ] } )
+    for ( Socket::FdType fd : { p1[ 0 ], p2[ 0 ] } )
     {
-        int flags = ::fcntl( fd, F_GETFL, 0 );
-        ::fcntl( fd, F_SETFL, flags | O_NONBLOCK );
+        yynettest::setFdNonBlocking( fd );
     }
 
     std::atomic<int> r1 { 0 };
@@ -89,7 +84,7 @@ static bool runLoopCase( EventLoopBase& loop,
     h1.onRead = [ & ]()
     {
         char c;
-        while ( ::read( p1[ 0 ], &c, 1 )> 0 )
+        while ( yynettest::fdRead( p1[ 0 ], &c, 1 ) > 0 )
         {
             ++r1;
         }
@@ -99,7 +94,7 @@ static bool runLoopCase( EventLoopBase& loop,
     std::thread runner( [ & ]() { loop.run(); } );
     std::this_thread::sleep_for( std::chrono::milliseconds( 60 ) );
 
-    ::write( p1[ 1 ], "ab", 2 );
+    yynettest::fdWrite( p1[ 1 ], "ab", 2 );
     bool okRead = waitFor( [ & ]() { return r1.load()>= 2; }, 2000 );
     check(
         name + " read callback", okRead, "r1=" + std::to_string( r1.load() ) );
@@ -111,14 +106,14 @@ static bool runLoopCase( EventLoopBase& loop,
     h2.onRead = [ & ]()
     {
         char c;
-        while ( ::read( p2[ 0 ], &c, 1 )> 0 )
+        while ( yynettest::fdRead( p2[ 0 ], &c, 1 ) > 0 )
         {
             ++r2;
         }
     };
     check( name + " addHandler (cross-thread)", loop.addHandler( h2 ) );
     std::this_thread::sleep_for( std::chrono::milliseconds( 80 ) );
-    ::write( p2[ 1 ], "z", 1 );
+    yynettest::fdWrite( p2[ 1 ], "z", 1 );
     bool okRead2 = waitFor( [ & ]() { return r2.load()>= 1; }, 2000 );
     check( name + " cross-thread read",
            okRead2,
@@ -167,10 +162,10 @@ static bool runLoopCase( EventLoopBase& loop,
     runner.join();
     check( name + " stop", !loop.isRunning() );
 
-    ::close( p1[ 0 ] );
-    ::close( p1[ 1 ] );
-    ::close( p2[ 0 ] );
-    ::close( p2[ 1 ] );
+    yynettest::fdClose( p1[ 0 ] );
+    yynettest::fdClose( p1[ 1 ] );
+    yynettest::fdClose( p2[ 0 ] );
+    yynettest::fdClose( p2[ 1 ] );
     return true;
 }
 

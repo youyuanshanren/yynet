@@ -95,20 +95,29 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(yynet PRIVATE -ffunction-sections -fdata-sections)
         target_link_options(yynet INTERFACE -Wl,--gc-sections)
     endif()
+elseif(MSVC)
+    # /utf-8 已由顶层 CMakeLists 统一添加（源码含中文注释，必须按 UTF-8 解码）
+    target_compile_options(yynet PRIVATE /W3 /wd4819 /wd4251)
 endif()
 
 # ---- 平台依赖 ----
 find_package(Threads QUIET)
 
 # OpenSSL（用于 SMTP SSL/TLS）
-find_package(OpenSSL QUIET)
-if(OPENSSL_FOUND)
+# QNX 交叉编译时 pkg-config 会泄漏宿主机 x86 的 OpenSSL（link 报
+# "file in wrong format"），且 QNX 7.1 SDP 目标不带 OpenSSL，直接禁用
+if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+    find_package(OpenSSL QUIET)
+endif()
+if(OPENSSL_FOUND AND NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
     target_compile_definitions(yynet PUBLIC YYNET_HAVE_OPENSSL)
     target_link_libraries(yynet PUBLIC OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
 if(WIN32)
-    target_link_libraries(yynet PUBLIC ws2_32)
+    # ws2_32 : Winsock2 套接字
+    # iphlpapi: IcmpSendEcho（ping）、GetAdaptersAddresses（网卡枚举）
+    target_link_libraries(yynet PUBLIC ws2_32 iphlpapi)
     target_compile_definitions(yynet PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 elseif(UNIX)
     if(QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX")

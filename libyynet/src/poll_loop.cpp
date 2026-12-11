@@ -2,7 +2,7 @@
  * @copyright Copyright (c) 2026
  *            All rights reserved.
  * **********************************************************************
- * @brief   计算超时（最近定时器）
+ * @brief   PollLoop 实现：POSIX 走 poll(2)，Windows 走 WSAPoll
  * @file    poll_loop.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
  * @version 0.0.1
@@ -18,15 +18,224 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <map>
 #include <mutex>
-#include <poll.h>
 #include <queue>
 #include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "yynet/compat.h"
+#include "yynet/socket.h"
+
+#if defined( _WIN32 )
+#include <winsock2.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
+#endif
 
 namespace yynet {
+
+namespace {
+
+#if defined( _WIN32 )
+using PollFd = WSAPOLLFD;
+#else
+using PollFd = pollfd;
+#endif
+
+/************************************************************************
+ * @brief   建立一对可互相通信的唤醒通道
+ * @param   r 读端
+ * @param   w 写端
+ * @return  true 表示创建成功
+ * **********************************************************************
+ * @remarks
+ * POSIX：pipe(2)。
+ * Windows：pipe 不存在，改用一对已连接的 loopback TCP socket。
+ ************************************************************************/
+bool createWakeupPair( Socket::FdType& r, Socket::FdType& w )
+{
+#if defined( _WIN32 )
+    Socket listener( AF_INET, SOCK_STREAM, IPPROTO_TCP );
+    if ( !listener.isValid() )
+    {
+        return false;
+    }
+    if ( !listener.bind( SocketAddress( "127.0.0.1", 0 ) ) )
+    {
+        return false;
+    }
+    if ( !listener.listen( 1 ) )
+    {
+        return false;
+    }
+
+    // 取回实际绑定的端口
+    sockaddr_storage ss {};
+    int ssLen = static_cast<int>( sizeof( ss ) );
+    if ( ::getsockname( listener.fd(),
+                        reinterpret_cast<sockaddr*>( &ss ),
+                        &ssLen )
+         != 0 )
+    {
+        return false;
+    }
+
+    Socket client( AF_INET, SOCK_STREAM, IPPROTO_TCP );
+    if ( !client.isValid() )
+    {
+        return false;
+    }
+    if ( ::connect( client.fd(),
+                   reinterpret_cast<const sockaddr*>( &ss ),
+                   ssLen )
+         != 0 )
+    {
+        return false;
+    }
+
+    Socket::FdType server = listener.accept();
+    if ( server == Socket::kInvalidFd )
+    {
+        return false;
+    }
+
+    // 读端设为非阻塞，drain 时不会被写端的多次写入卡住
+    u_long nb = 1;
+    ::ioctlsocket( server, FIONBIO, &nb );
+
+    r = server;
+    w = client.release();
+    return true;
+#else
+    int pipefd[ 2 ];
+    if ( ::pipe( pipefd ) != 0 )
+    {
+        return false;
+    }
+    int flags = ::fcntl( pipefd[ 0 ], F_GETFL, 0 );
+    ::fcntl( pipefd[ 0 ], F_SETFL, flags | O_NONBLOCK );
+    flags = ::fcntl( pipefd[ 1 ], F_GETFL, 0 );
+    ::fcntl( pipefd[ 1 ], F_SETFL, flags | O_NONBLOCK );
+    r = pipefd[ 0 ];
+    w = pipefd[ 1 ];
+    return true;
+#endif
+}
+
+/************************************************************************
+ * @brief   关闭唤醒通道的一端
+ ************************************************************************/
+void closeWakeupFd( Socket::FdType& fd )
+{
+    if ( fd == Socket::kInvalidFd )
+    {
+        return;
+    }
+#if defined( _WIN32 )
+    ::closesocket( fd );
+#else
+    ::close( fd );
+#endif
+    fd = Socket::kInvalidFd;
+}
+
+/************************************************************************
+ * @brief   唤醒通道写入一个字节
+ ************************************************************************/
+void writeWakeup( Socket::FdType fd )
+{
+    if ( fd == Socket::kInvalidFd )
+    {
+        return;
+    }
+    char c = 1;
+#if defined( _WIN32 )
+    ::send( fd, &c, 1, 0 );
+#else
+    ssize_t ignored = ::write( fd, &c, 1 );
+    (void)ignored;
+#endif
+}
+
+/************************************************************************
+ * @brief   排空唤醒通道中的所有数据
+ ************************************************************************/
+void drainWakeup( Socket::FdType fd )
+{
+    if ( fd == Socket::kInvalidFd )
+    {
+        return;
+    }
+    char buf[ 64 ];
+    while ( true )
+    {
+#if defined( _WIN32 )
+        int n = ::recv( fd, buf, static_cast<int>( sizeof( buf ) ), 0 );
+#else
+        ssize_t n = ::read( fd, buf, sizeof( buf ) );
+#endif
+        if ( n <= 0 )
+        {
+            break;
+        }
+    }
+}
+
+/************************************************************************
+ * @brief   把 yynet 事件掩码翻译成 poll 事件掩码
+ ************************************************************************/
+short toPollEvents( uint32_t e )
+{
+    short r = 0;
+    if ( e & PollEvent::kRead )
+    {
+        r |= POLLIN;
+    }
+    if ( e & PollEvent::kWrite )
+    {
+        r |= POLLOUT;
+    }
+    if ( e & PollEvent::kClosed )
+    {
+        r |= POLLHUP;  // 由 revents 区分
+    }
+    return r;
+}
+
+/************************************************************************
+ * @brief   把 poll 事件掩码翻译回 yynet 事件掩码
+ ************************************************************************/
+uint32_t fromPollRevents( short e )
+{
+    uint32_t r = 0;
+    if ( e & POLLIN )
+    {
+        r |= PollEvent::kRead;
+    }
+    if ( e & POLLOUT )
+    {
+        r |= PollEvent::kWrite;
+    }
+    if ( e & POLLERR )
+    {
+        r |= PollEvent::kError;
+    }
+    if ( e & POLLHUP )
+    {
+        r |= PollEvent::kClosed;
+    }
+    if ( e & POLLNVAL )
+    {
+        r |= PollEvent::kError;
+    }
+    return r;
+}
+
+}  // namespace
 
 // ---- Impl ----
 struct PollLoop::Impl
@@ -65,13 +274,15 @@ struct PollLoop::Impl
         };
 
         Type type;
-        PollHandler handler;
+        PollHandler handler;  // Add 时有效
         Socket::FdType fd;
         uint32_t events;
     };
 
     std::queue<Op> pendingOps;
 };
+
+// ---- PollLoop ----
 
 PollLoop::PollLoop()
     : impl_( std::make_unique<Impl>() )
@@ -81,94 +292,29 @@ PollLoop::PollLoop()
 PollLoop::~PollLoop()
 {
     stop();
-    if ( wakeupR_ >= 0 )
-    {
-        ::close( wakeupR_ );
-        wakeupR_ = -1;
-    }
-    if ( wakeupW_ >= 0 )
-    {
-        ::close( wakeupW_ );
-        wakeupW_ = -1;
-    }
+    closeWakeupFd( wakeupR_ );
+    closeWakeupFd( wakeupW_ );
 }
-
-namespace {
-
-short toPollEvents( uint32_t e )
-{
-    short r = 0;
-    if ( e & PollEvent::kRead )
-    {
-        r |= POLLIN;
-    }
-    if ( e & PollEvent::kWrite )
-    {
-        r |= POLLOUT;
-    }
-    if ( e & PollEvent::kClosed )
-    {
-        r |= POLLHUP;  // 由 revents 区分
-    }
-    return r;
-}
-
-uint32_t fromPollRevents( short e )
-{
-    uint32_t r = 0;
-    if ( e & POLLIN )
-    {
-        r |= PollEvent::kRead;
-    }
-    if ( e & POLLOUT )
-    {
-        r |= PollEvent::kWrite;
-    }
-    if ( e & POLLERR )
-    {
-        r |= PollEvent::kError;
-    }
-    if ( e & POLLHUP )
-    {
-        r |= PollEvent::kClosed;
-    }
-    if ( e & POLLNVAL )
-    {
-        r |= PollEvent::kError;
-    }
-    return r;
-}
-
-}  // namespace
 
 bool PollLoop::init()
 {
-    int pipefd[ 2 ];
-    if ( ::pipe( pipefd ) != 0 )
+    if ( wakeupR_ != Socket::kInvalidFd && wakeupW_ != Socket::kInvalidFd )
     {
-        return false;
+        return true;
     }
-    wakeupR_ = pipefd[ 0 ];
-    wakeupW_ = pipefd[ 1 ];
-
-    int flags = ::fcntl( wakeupR_, F_GETFL, 0 );
-    ::fcntl( wakeupR_, F_SETFL, flags | O_NONBLOCK );
-    flags = ::fcntl( wakeupW_, F_GETFL, 0 );
-    ::fcntl( wakeupW_, F_SETFL, flags | O_NONBLOCK );
-    return true;
+    return createWakeupPair( wakeupR_, wakeupW_ );
 }
 
 void PollLoop::run()
 {
-    if ( wakeupR_ < 0 && !init() )
+    if ( wakeupR_ == Socket::kInvalidFd && !init() )
     {
         return;
     }
 
     running_.store( true );
 
-    std::vector<pollfd> pollfds;
-    std::vector<Socket::FdType> fdsSorted;
+    std::vector<PollFd> pollfds;
     pollfds.reserve( 64 );
 
     while ( running_.load() )
@@ -192,7 +338,7 @@ void PollLoop::run()
         // 每次 poll 前 rebuild pollfd 数组（poll 不保存 fd 集）
         pollfds.clear();
 
-        // 先挂 wakeup pipe
+        // 先挂 wakeup 通道
         pollfds.push_back( { wakeupR_, POLLIN, 0 } );
 
         // snapshot handlers
@@ -205,11 +351,29 @@ void PollLoop::run()
             }
         }
 
-        int n = ::poll(
-            pollfds.data(), static_cast<nfds_t>( pollfds.size() ), timeoutMs );
-        if ( n < 0 && errno != EINTR )
+#if defined( _WIN32 )
+        int n = ::WSAPoll( pollfds.data(),
+                           static_cast<ULONG>( pollfds.size() ),
+                           timeoutMs );
+#else
+        int n = ::poll( pollfds.data(),
+                        static_cast<nfds_t>( pollfds.size() ),
+                        timeoutMs );
+#endif
+        if ( n < 0 )
         {
-            continue;
+#if defined( _WIN32 )
+            int err = WSAGetLastError();
+            if ( err != WSAEINTR && err != WSAEINPROGRESS )
+            {
+                continue;
+            }
+#else
+            if ( errno != EINTR )
+            {
+                continue;
+            }
+#endif
         }
 
         if ( n == 0 )
@@ -218,15 +382,12 @@ void PollLoop::run()
             goto handle_timers;
         }
 
-        // 1. 处理 wakeup pipe（drain）
+        // 1. 处理 wakeup 通道（drain）
         for ( auto& p : pollfds )
         {
             if ( p.fd == wakeupR_ && ( p.revents & POLLIN ) )
             {
-                char buf[ 64 ];
-                while ( ::read( wakeupR_, buf, sizeof( buf ) ) > 0 )
-                {
-                }
+                drainWakeup( wakeupR_ );
                 break;
             }
         }
@@ -319,13 +480,16 @@ void PollLoop::run()
                 {
                     break;
                 }
+                // 注意：top 指向 timerMap 里的 TimerEntry，erase 会把它销毁，
+                // 所以必须先把要用的字段取出来，再 erase。
+                bool cancelled = top->cancelled;
+                cb            = std::move( top->cb );
                 impl_->timerHeap.pop();
                 impl_->timerMap.erase( top->id );
-                if ( top->cancelled )
+                if ( cancelled )
                 {
                     continue;  // 已取消，不执行
                 }
-                cb = std::move( top->cb );
             }
             if ( cb )
             {
@@ -390,11 +554,7 @@ bool PollLoop::removeHandler( Socket::FdType fd )
 
 void PollLoop::wakeup()
 {
-    if ( wakeupW_ >= 0 )
-    {
-        char c = 1;
-        ::write( wakeupW_, &c, 1 );
-    }
+    writeWakeup( wakeupW_ );
 }
 
 PollLoop::TimerId PollLoop::addTimer( int64_t delayMs,

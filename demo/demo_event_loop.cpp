@@ -14,9 +14,9 @@
 // demo_event_loop.cpp —— 同一个 TCP echo server，三种 EventLoop 实现
 //
 // 用法：
-//   ./demo_event_loop epoll     (Linux 默认)
-//   ./demo_event_loop poll      (POSIX poll)
-//   ./demo_event_loop select    (POSIX select)
+//   ./demo_event_loop epoll     (Linux 默认，Windows 不可用)
+//   ./demo_event_loop poll      (POSIX poll / Windows WSAPoll)
+//   ./demo_event_loop select    (跨平台 select)
 //
 // 业务代码只依赖 EventLoopBase，换实现只改 main 里一行。
 //
@@ -34,8 +34,11 @@
 #include <iostream>
 #include <memory>
 #include <string>
-#include <unistd.h>
 #include <unordered_map>
+
+#if !defined( _WIN32 )
+#include <unistd.h>
+#endif
 
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -123,14 +126,18 @@ private:
     void echoOnce( Conn& c )
     {
         char buf[ 4096 ];
-        ssize_t n = ::read( c.sock.fd(), buf, sizeof( buf ) );
+        // recv/send 在 Windows 与 POSIX 上都是标准套接字接口
+        ssize_t n = ::recv( c.sock.fd(), buf, sizeof( buf ), 0 );
         if ( n > 0 )
         {
             size_t off = 0;
             while ( off < static_cast<size_t>( n ) )
             {
-                ssize_t w = ::write(
-                    c.sock.fd(), buf + off, static_cast<size_t>( n ) - off );
+                ssize_t w = ::send( c.sock.fd(),
+                                    buf + off,
+                                    static_cast<int>( static_cast<size_t>( n )
+                                                     - off ),
+                                    0 );
                 if ( w <= 0 )
                 {
                     return;
@@ -161,8 +168,13 @@ private:
 
 int main( int argc, char** argv )
 {
+#if defined( __linux__ )
+    // Linux 默认 epoll；其它平台默认 poll（Windows 走 WSAPoll）
     const char* name = ( argc > 1 ) ? argv[ 1 ] : "epoll";
-    const int port   = 9000;
+#else
+    const char* name = ( argc > 1 ) ? argv[ 1 ] : "poll";
+#endif
+    const int port = 9000;
 
     std::unique_ptr<EventLoopBase> loop;
     std::string backend;

@@ -33,6 +33,7 @@
 #include <ws2tcpip.h>
 #else
 #include <poll.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 

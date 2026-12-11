@@ -20,9 +20,13 @@ UdpClient + EventLoop              => UDP 收发包
 WsServer  + EventLoop              => WebSocket 聊天 demo
 ```
 
-支持 **Linux / Android (arm64) / QNX (aarch64)** 三端，默认 epoll 事件循环，
-并提供 poll / select 两个退化实现；额外覆盖多网卡（IfaceInfo + NetUtil）、
+支持 **Linux / Android (arm64) / QNX (aarch64) / Windows (x64)** 四端。
+事件循环按平台自动选择：Linux / Android 用 epoll，Windows 用 `WSAPoll`，QNX 用 `poll(2)`，
+并保留 select 兜底实现；额外覆盖多网卡（IfaceInfo + NetUtil）、
 Ping（ICMP）、SNTP（网络时间）两个常用能力。
+
+跨平台差异统一收敛到 `libyynet/include/yynet/compat.h`（系统头文件、`socklen_t` / `ssize_t`、
+紧凑对齐宏、特性宏）与各模块的 `#if defined(_WIN32)` 分支，业务代码不感知平台差异。
 
 ---
 
@@ -42,9 +46,10 @@ yynet/
 │   │   ├── buffer.h              # 环形缓冲区
 │   │   ├── socket_address.h      # 地址封装（IPv4/IPv6/UDS）
 │   │   ├── socket.h              # Socket RAII 封装
+│   │   ├── compat.h              # 跨平台兼容层（winsock2 / socklen_t / packed 等）
 │   │   ├── event_loop.h          # EventLoopBase + PollEvent / PollHandler
 │   │   ├── epoll_loop.h          # EpollLoop（Linux 主力，EventLoop 别名）
-│   │   ├── poll_loop.h           # PollLoop（POSIX poll）
+│   │   ├── poll_loop.h           # PollLoop（POSIX poll / Windows WSAPoll）
 │   │   ├── select_loop.h         # SelectLoop（POSIX select 兜底）
 │   │   ├── tcp_connection.h      # TCP 连接
 │   │   ├── tcp_client.h          # TCP 客户端
@@ -154,7 +159,7 @@ yynet/
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| ICMP Ping | [ping.h](libyynet/include/yynet/ping.h) | Ping 类，支持 Raw / Dgram / 子进程三种模式，自动探测能力并 fallback |
+| ICMP Ping | [ping.h](libyynet/include/yynet/ping.h) | Ping 类，支持 Raw / Dgram / 子进程三种模式，自动探测能力并 fallback；Windows 走系统 `IcmpSendEcho` |
 | SNTP | [sntp.h](libyynet/include/yynet/sntp.h) | RFC 4330 网络时间客户端，支持多服务器与可调超时 |
 
 ### 4.5 事件循环设计
@@ -166,12 +171,14 @@ yynet/
 class YYNET_API EventLoopBase { /* 循环运行、注册/更新/移除 handler、定时器、跨线程唤醒 */ };
 
 class YYNET_API EpollLoop : public EventLoopBase { /* Linux/Android 主力 */ };
-class YYNET_API PollLoop  : public EventLoopBase { /* POSIX poll 退化实现 */ };
+class YYNET_API PollLoop  : public EventLoopBase { /* POSIX poll / Windows WSAPoll */ };
 class YYNET_API SelectLoop : public EventLoopBase { /* POSIX select 兜底实现 */ };
 ```
 
-- `EventLoop`（基类默认提供）在头文件中以 `EventLoop = EpollLoop` 别名，
+- `EventLoop` 是平台别名：Linux / Android 为 `EpollLoop`，Windows / QNX 为 `PollLoop`，
   业务通常直接 `#include "yynet/epoll_loop.h"` 拿 `EventLoop`。
+- 定时器 `addTimer / cancelTimer` 已提升到 `EventLoopBase` 基类，`EpollLoop` 与 `PollLoop`
+  均实现；`SelectLoop` 不支持（返回 0 / false）。
 - `PollHandler` 描述一个被监听 fd 的事件配置：`fd`、`onRead/onWrite/onClose/onError` 回调、
   关注的 `events`（EPOLLIN / EPOLLOUT / EPOLLRDHUP）。
 - 支持 `addHandler` / `updateHandler` / `removeHandler` / `run` / `stop` / `addTimer` / `cancelTimer`，
@@ -283,6 +290,20 @@ cmake -S . -B build-qnx-aarch64 \
 cmake --build build-qnx-aarch64 -j$(nproc)
 ```
 
+### 6.4 Windows x64（MSVC 2022）
+
+```powershell
+cmake -S . -B build-win -G Ninja `
+    -DCMAKE_BUILD_TYPE=Debug `
+    -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-win
+ctest --test-dir build-win --output-on-failure
+```
+
+- 需要 "x64 Native Tools Command Prompt for VS 2022"（或先 `call vcvars64.bat`）。
+- 源码含中文注释，CMake 对 MSVC 统一追加 `/utf-8`，否则按 GBK 解码直接编译失败。
+- 链接 `ws2_32`（Winsock2）与 `iphlpapi`（`IcmpSendEcho` / `GetAdaptersAddresses`）。
+
 ---
 
 ## 7. 安装与集成
@@ -339,7 +360,8 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
   IfaceInfo、NetUtil、Ping（四种模式 + 连续 ping 回调）、SntpClient。
 - 通过命令行参数选择用例（如 `./yynet_selftest tcp udp ws`），默认跑全部。
 - 退出码 `0` 表示全部 PASS；SKIP 表示环境不支持（如无外网依赖的 SNTP）。
-- 三端状态：Linux 全 PASS；Android 全 PASS（仅 SNTP 等环境受限项 SKIP）；QNX 交叉编译通过。
+- 四端状态：Linux 全 PASS；Android 全 PASS（仅 SNTP 等环境受限项 SKIP）；QNX 交叉编译通过；
+  Windows x64（MSVC 2022 + Ninja）15/15 用例全部通过。
 
 ---
 
@@ -357,7 +379,7 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
 
 ## 10. 平台兼容处理
 
-三端共用同一份源码，差异通过头文件与 CMake 选项处理：
+四端共用同一份源码，差异通过 `compat.h`、头文件条件编译与 CMake 选项处理：
 
 | 差异点 | 处理方式 |
 |---|---|
@@ -369,6 +391,16 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
 | QNX 编译兼容 | `libyynet/platform/qnx/` 提供 `qnx_gpp_fix.h`，CMake 对 QNX 注入 `-include` 与 `CMAKE_CXX_EXTENSIONS ON` |
 | Ping 能力 | 普通用户无 `CAP_NET_RAW` 时，Ping 自动 fallback 到「调用系统 ping 命令」子进程模式 |
 | 网络时间 | SNTP 在无外网/设备受限环境下 SKIP，不阻塞主流程 |
+| Windows 系统头 | `compat.h` 统一引入 `winsock2.h` / `ws2tcpip.h` / `afunix.h`，并补齐 `socklen_t` / `ssize_t` |
+| Windows 紧凑对齐 | MSVC 不支持 `__attribute__((packed))`，改用 `YYNET_PACK_BEGIN/END` + `#pragma pack` |
+| Windows 错误码 | Winsock 错误在 `WSAGetLastError()` 而非 `errno`；统一走 `Socket::lastError()` / `Socket::isWouldBlock()` |
+| Windows fd 类型 | `Socket::FdType` 在 Windows 为 `SOCKET`，避免截断成 `int` |
+| Windows 事件循环 | `PollLoop` 改走 `WSAPoll`；跨线程唤醒通道用一对已连接的 loopback socket（Windows 无 `pipe(2)`） |
+| Windows `SO_REUSEPORT` | 无此选项，映射为 `SO_REUSEADDR` |
+| Windows 网卡枚举 | 改用 `GetAdaptersAddresses`（`getifaddrs` 不可用），读链路速度与前缀长度 |
+| Windows ICMP | 用系统 `IcmpSendEcho`（无需特权）；回环地址不通时 Auto 模式退化到系统 ping 子进程 |
+| Windows AF_UNIX | 需 Win10 1803+，路径必须绝对；会在磁盘创建套接字文件，bind 前删除旧文件、close 时删除 |
+| Windows `SO_BINDTOIFINDEX` | Linux 专有，Windows 上相关自测用例自动 SKIP |
 
 ---
 

@@ -12,21 +12,17 @@
  *   由 test_yynet.cpp 拆分而来；公共断言辅助见 test_helpers.h。
  * ************************************************************************/
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netinet/in.h>
 #include <set>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/buffer.h"
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -118,8 +114,13 @@ static void testNetUtil()
 
         // 1) 只绑网卡，再自己 connect
         Socket s( AF_INET, SOCK_STREAM, 0 );
+        // SO_BINDTOIFINDEX / SO_BINDTODEVICE 是 Linux 专有能力，其它平台跳过
+#if defined( __linux__ )
         check( "bindSocketToIface(index)",
                NetUtil::bindSocketToIface( s, loIndex ) );
+#else
+        skip( "bindSocketToIface(index)", "not supported on this platform" );
+#endif
         bool connected = ::connect( s.fd(), lo.addr(), lo.addrLen() ) == 0;
         check( "connect via bound iface",
                connected,
@@ -129,14 +130,18 @@ static void testNetUtil()
             Socket::FdType cfd = listener.accept( nullptr );
             if ( cfd != Socket::kInvalidFd )
             {
-                ::close( cfd );
+                yynettest::fdClose( cfd );
             }
         }
 
         // 2) 按网卡名绑定
         Socket s2( AF_INET, SOCK_STREAM, 0 );
+#if defined( __linux__ )
         check( "bindSocketToIface(name)",
                NetUtil::bindSocketToIface( s2, std::string( "lo" ) ) );
+#else
+        skip( "bindSocketToIface(name)", "not supported on this platform" );
+#endif
 
         // 3) 绑定到网卡地址（实现会跳过 lo，找一张有全局 IPv4 的网卡）
         int globIndex = -1;
@@ -173,15 +178,19 @@ static void testNetUtil()
         // 4) 一步完成 bind + connect
         Socket s4( AF_INET, SOCK_STREAM, 0 );
         bool viaIface = NetUtil::connectViaIface( s4, lo, loIndex );
+#if defined( __linux__ )
         check( "connectViaIface(lo)",
                viaIface,
                viaIface ? std::string() : std::string( std::strerror( errno ) ) );
+#else
+        skip( "connectViaIface(lo)", "not supported on this platform" );
+#endif
         if ( viaIface )
         {
             Socket::FdType cfd = listener.accept( nullptr );
             if ( cfd != Socket::kInvalidFd )
             {
-                ::close( cfd );
+                yynettest::fdClose( cfd );
             }
         }
 

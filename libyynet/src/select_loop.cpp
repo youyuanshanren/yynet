@@ -24,6 +24,7 @@
 #include <winsock2.h>
 #else
 #include <sys/select.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -48,6 +49,10 @@ void SelectLoop::run()
         FD_ZERO( &writefds );
 
         int maxFd = -1;
+        // Windows 的 FD_SETSIZE 限制的是「集合里最多放多少个套接字」，
+        // 不是 fd 的数值大小；POSIX 才是 fd 上界。
+        int readCount = 0;
+        int writeCount = 0;
         std::vector<PollHandler> snapshot;
         {
             std::lock_guard<std::mutex> lk( mtx_ );
@@ -61,7 +66,11 @@ void SelectLoop::run()
         for ( auto& h : snapshot )
         {
 #if defined( _WIN32 )
-            if ( static_cast<int>( h.fd ) >= FD_SETSIZE )
+            if ( readCount >= FD_SETSIZE )
+            {
+                continue;
+            }
+            if ( writeCount >= FD_SETSIZE )
             {
                 continue;
             }
@@ -74,10 +83,12 @@ void SelectLoop::run()
             if ( h.events & PollEvent::kRead )
             {
                 FD_SET( h.fd, &readfds );
+                ++readCount;
             }
             if ( h.events & PollEvent::kWrite )
             {
                 FD_SET( h.fd, &writefds );
+                ++writeCount;
             }
         }
 
@@ -88,10 +99,22 @@ void SelectLoop::run()
         int n = ::select( maxFd + 1, &readfds, &writefds, nullptr, &tv );
 #endif
 
+#if defined( _WIN32 )
+        if ( n < 0 )
+        {
+            // Winsock 用 WSAGetLastError，不是 errno
+            int err = WSAGetLastError();
+            if ( err != WSAEINTR )
+            {
+                continue;
+            }
+        }
+#else
         if ( n < 0 && errno != EINTR )
         {
             continue;
         }
+#endif
 
         // 先检查 wakeup（被外部 wakeup() 或 add/update/remove 触发）
         if ( wakeup_.exchange( false ) )

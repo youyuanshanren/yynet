@@ -13,44 +13,31 @@
 
 #include "yynet/sntp.h"
 
-#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
-#include "yynet/socket.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
 #include <sys/time.h>
-#endif
 
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
+#include "yynet/compat.h"
+#include "yynet/socket.h"
 
 namespace yynet {
 
 namespace {
 
 // NTP 时间戳：整数 32-bit 秒 + 小数 32-bit 秒
-struct __attribute__( ( packed ) ) NtpTimestamp
+YYNET_PACK_BEGIN
+struct NtpTimestamp
 {
     uint32_t sec;
     uint32_t frac;
 };
 
 // NTP 报文（简化版）—— RFC 5905
-struct __attribute__( ( packed ) ) NtpPacket
+struct NtpPacket
 {
     uint8_t li_version_mode;  // 2-bit LI | 3-bit VN | 3-bit Mode (client=3,
                               // server=4)
@@ -65,6 +52,7 @@ struct __attribute__( ( packed ) ) NtpPacket
     NtpTimestamp receive;
     NtpTimestamp transmit;
 };
+YYNET_PACK_END
 
 constexpr uint64_t kNtpEpochOffsetMs =
     2208988800ULL * 1000ULL;  // 1900-01-01 -> 1970-01-01
@@ -152,9 +140,20 @@ SntpClient::Result SntpClient::query( const std::string& server, int timeoutMs )
         r.err = "socket";
         return r;
     }
-    int fd = sock.fd();
+    // 注意：Windows 上 fd 是 SOCKET（无符号指针宽），不能截断成 int
+    Socket::FdType fd = sock.fd();
+#if defined( _WIN32 )
+    // Windows 的 SO_RCVTIMEO 取 DWORD 毫秒数（不是 timeval）
+    DWORD tvMs = static_cast<DWORD>( timeoutMs );
+    ::setsockopt( fd,
+                  SOL_SOCKET,
+                  SO_RCVTIMEO,
+                  reinterpret_cast<const char*>( &tvMs ),
+                  sizeof( tvMs ) );
+#else
     struct timeval tv { timeoutMs / 1000, ( timeoutMs % 1000 ) * 1000 };
     ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof( tv ) );
+#endif
 
     auto t1 = nowEpochMs();
 
@@ -164,16 +163,29 @@ SntpClient::Result SntpClient::query( const std::string& server, int timeoutMs )
     pkt.li_version_mode = ( ( ntpVersion << 3 ) | ntpMode );
     pkt.transmit        = toNtp( nowEpochMs() + kNtpEpochOffsetMs );
 
-    if ( ::sendto( fd, &pkt, sizeof( pkt ), 0, addr.addr(), addr.addrLen() )
+    if ( ::sendto( fd,
+                   reinterpret_cast<const char*>( &pkt ),
+                   static_cast<int>( sizeof( pkt ) ),
+                   0,
+                   addr.addr(),
+                   addr.addrLen() )
          < 0 )
     {
         r.err = "send";
         return r;
     }
 
-    uint8_t buf[ 256 ];
+    char buf[ 256 ];
+#if defined( _WIN32 )
+    ::setsockopt( fd,
+                  SOL_SOCKET,
+                  SO_RCVTIMEO,
+                  reinterpret_cast<const char*>( &tvMs ),
+                  sizeof( tvMs ) );
+#else
     struct timeval tv2 { timeoutMs / 1000, ( timeoutMs % 1000 ) * 1000 };
     ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof( tv2 ) );
+#endif
 
     sockaddr_in from {};
     socklen_t fromLen = sizeof( from );

@@ -18,15 +18,10 @@
 #include <string>
 #include <vector>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
 #include "yynet/socket.h"
-
-#if defined( _WIN32 )
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 namespace yynet {
 
@@ -74,6 +69,8 @@ struct PollHandler
 class YYNET_API EventLoopBase
 {
 public:
+    // 定时器 id：各实现自行保证唯一
+    using TimerId = uint64_t;
     /************************************************************************
      * @brief   销毁事件循环基类对象
      * **********************************************************************
@@ -138,6 +135,34 @@ public:
      * 跨线程调用 add/update/remove 后内部也会自动调用
      ************************************************************************/
     virtual void wakeup() = 0;
+    /************************************************************************
+     * @brief   挂载一个毫秒精度的定时器，到期后执行回调
+     * @param   delayMs 延迟时间，单位毫秒
+     * @param   cb 定时器到期时执行的回调
+     * @return  返回定时器 id（0 表示该实现不支持定时器）
+     * **********************************************************************
+     * @remarks
+     *          EpollLoop / PollLoop 支持；SelectLoop 不支持（返回 0）。
+     ************************************************************************/
+    virtual TimerId addTimer( int64_t delayMs, std::function<void()> cb )
+    {
+        (void)delayMs;
+        (void)cb;
+        return 0;
+    }
+    /************************************************************************
+     * @brief   取消指定 id 的定时器
+     * @param   id addTimer 返回的定时器 id
+     * @return  true 表示取消成功；false 表示未找到对应定时器
+     * **********************************************************************
+     * @remarks
+     *          EpollLoop / PollLoop 支持；SelectLoop 不支持（返回 false）。
+     ************************************************************************/
+    virtual bool cancelTimer( TimerId id )
+    {
+        (void)id;
+        return false;
+    }
 
     /************************************************************************
      * @brief   返回事件循环是否正在运行

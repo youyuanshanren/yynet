@@ -28,6 +28,7 @@
 
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
+#include "yynet/socket.h"
 
 namespace yynet {
 
@@ -158,7 +159,7 @@ private:
     ConnectionMode mode_;
 
     // 底层 fd（使用 yynet::Socket）
-    int fd_ = -1;
+    Socket::FdType fd_ { Socket::kInvalidFd };
 
     // SSL 上下文
     void* sslCtx_ = nullptr;   // SSL_CTX*

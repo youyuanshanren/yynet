@@ -16,16 +16,10 @@
 #include <cstddef>
 #include <string>
 
+#include "yynet/compat.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
 #include "yynet/socket.h"
-
-#if defined( _WIN32 )
-// Windows 无 UDS
-#else
-#include <sys/socket.h>
-#include <sys/un.h>
-#endif
 
 namespace yynet {
 
