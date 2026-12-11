@@ -25,14 +25,22 @@
 #include "yynet/compat.h"
 
 #if defined( _WIN32 )
-// IcmpCreateFile / IcmpSendEcho 声明在 IcmpAPI.h（iphlpapi.h 不会带出它）；
-// IPAddr 与 ICMP_ECHO_REPLY 声明在 IPExport.h。
+// IcmpCreateFile / IcmpSendEcho 声明在 IPExport.h + IcmpAPI.h。
+// MSVC 的 SDK 文件名首字母大写，MinGW 只提供小写版本（Linux 交叉编译
+// 时文件系统大小写敏感，必须按小写包含）。
+#if defined( __MINGW32__ )
+#include <ipexport.h>
+#include <icmpapi.h>
+#else
 #include <IPExport.h>
 #include <IcmpAPI.h>
+#endif
 #include <iphlpapi.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#if defined( _MSC_VER )
 #pragma comment( lib, "iphlpapi.lib" )
+#endif
 
 // 老 SDK 里叫 IP_ECMP_ECHO_REPLY，新 SDK 改名 ICMP_ECHO_REPLY
 #if !defined( IP_ECMP_ECHO_REPLY )

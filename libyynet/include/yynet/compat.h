@@ -50,7 +50,9 @@
 // Windows 没有 socklen_t / ssize_t，统一补齐
 typedef int socklen_t;
 
-#ifndef YYNET_SSIZE_T_DEFINED
+// MinGW 的 corecrt.h 已定义 ssize_t 并置 _SSIZE_T_DEFINED，
+// 重复定义会与 SSIZE_T（带 __w64 修饰）冲突
+#if !defined( YYNET_SSIZE_T_DEFINED ) && !defined( _SSIZE_T_DEFINED )
 #define YYNET_SSIZE_T_DEFINED
 typedef SSIZE_T ssize_t;
 #endif
@@ -93,17 +95,17 @@ typedef SSIZE_T ssize_t;
 #endif  // _WIN32
 
 // ---- 紧凑对齐 ----
-// GCC/Clang 用 __attribute__((packed))，MSVC 用 #pragma pack。
+// MSVC 用 __pragma，GCC/Clang 不支持 __pragma，用等价的 _Pragma。
 // 用法：
 //   YYNET_PACK_BEGIN
 //   struct X { ... } YYNET_PACKED;
 //   YYNET_PACK_END
-#if defined( _WIN32 )
+#if defined( _MSC_VER )
 #define YYNET_PACK_BEGIN __pragma( pack( push, 1 ) )
 #define YYNET_PACK_END __pragma( pack( pop ) )
 #define YYNET_PACKED
 #else
-#define YYNET_PACK_BEGIN
-#define YYNET_PACK_END
+#define YYNET_PACK_BEGIN _Pragma( "pack(push, 1)" )
+#define YYNET_PACK_END _Pragma( "pack(pop)" )
 #define YYNET_PACKED __attribute__( ( packed ) )
 #endif
