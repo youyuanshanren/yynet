@@ -360,8 +360,9 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
   IfaceInfo、NetUtil、Ping（四种模式 + 连续 ping 回调）、SntpClient。
 - 通过命令行参数选择用例（如 `./yynet_selftest tcp udp ws`），默认跑全部。
 - 退出码 `0` 表示全部 PASS；SKIP 表示环境不支持（如无外网依赖的 SNTP）。
-- 四端状态：Linux 全 PASS；Android 全 PASS（仅 SNTP 等环境受限项 SKIP）；QNX 交叉编译通过；
-  Windows x64（MSVC 2022 + Ninja）15/15 用例全部通过。
+- 平台状态：Linux 全 PASS；Android 全 PASS（仅 SNTP 等环境受限项 SKIP）；QNX 交叉编译通过；
+  Windows x64（MSVC 2022 + Ninja）15/15 用例全部通过；Windows x86（MinGW i686 交叉，Win10
+  实机运行）15/15 测试 + 8/8 demo 全部通过。
 
 ---
 

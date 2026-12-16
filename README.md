@@ -2,7 +2,7 @@
 
 [English](README.en.md) | [中文](README.md)
 
-轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) / Windows (x64) 四端。
+轻量级跨平台网络基础库。单一 CMake 工程，C++17 标准，支持 Linux / Android (arm64) / QNX (aarch64) / Windows (x64 + x86) 四端。
 
 ## 目录结构
 
@@ -128,6 +128,19 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
+Windows x86（MinGW i686 交叉，Linux 下构建）：
+
+```bash
+cmake -S . -B build-win32 \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-win32 -j$(nproc)
+```
+
+产物为静态 PE32 exe，仅依赖 KERNEL32 / msvcrt / WS2_32 等系统 DLL，
+拷到 Win10 x86 直接运行（2026-12 实机验证：15/15 测试 + 8/8 demo 全绿，
+含 ICMP ping、Unix domain socket、组播/广播、WebSocket）。
+
 Windows 适配说明：
 
 | 项目 | 处理方式 |
@@ -184,7 +197,7 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 # 产物在 dist/yynet/，结构见 scripts/pkg/README.md
 ```
 
-## 三端构建 / 自测状态
+## 构建 / 自测状态
 
 | 平台 | 构建 | 自测（ctest / test_yynet） |
 |---|---|---|
@@ -192,6 +205,7 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 | Android arm64 | ✅ 库 + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP（Raw ping、SNTP 受设备环境限制） |
 | QNX aarch64   | ✅ 库 + demos | 交叉编译通过（无设备运行） |
 | Windows x64   | ✅ 库 + demos | ✅ 15/15 用例通过（MSVC 2022 + Ninja，Win10 19045） |
+| Windows x86（MinGW i686 交叉） | ✅ 68 目标 / 24 PE32 exe，仅依赖系统 DLL | ✅ 15/15 测试 + 8/8 demo 实机通过（Win10 实机运行） |
 
 ## 事件循环：epoll / poll / select
 

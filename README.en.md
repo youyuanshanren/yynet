@@ -1,6 +1,6 @@
 # yynet
 
-Lightweight cross-platform networking library. Single CMake project, C++17 standard, supports Linux / Android (arm64) / QNX (aarch64) / Windows (x64).
+Lightweight cross-platform networking library. Single CMake project, C++17 standard, supports Linux / Android (arm64) / QNX (aarch64) / Windows (x64 + x86).
 
 [English](README.en.md) | [中文](README.md)
 
@@ -107,6 +107,17 @@ cmake --build build-win
 ctest --test-dir build-win --output-on-failure
 ```
 
+Windows x86 (MinGW i686 cross, built on Linux):
+
+```bash
+cmake -S . -B build-win32 \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-i686.toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_DEMO=ON -DBUILD_TESTS=ON
+cmake --build build-win32 -j$(nproc)
+```
+
+Outputs static PE32 exes depending only on system DLLs (KERNEL32 / msvcrt / WS2_32), runnable on Win10 x86 as-is (real-machine verified 2026-12: 15/15 tests + 8/8 demos all green, including ICMP ping, Unix domain sockets, multicast/broadcast, WebSocket).
+
 Windows notes:
 
 | Topic | Handling |
@@ -163,7 +174,7 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 # Artifacts in dist/yynet/, structure see scripts/pkg/README.md
 ```
 
-## Three-Platform Build / Self-Test Status
+## Build / Self-Test Status
 
 | Platform | Build | Self-test (ctest / test_yynet) |
 |---|---|---|
@@ -171,6 +182,7 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 | Android arm64 | ✅ Library + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP (Raw ping, SNTP limited by device environment) |
 | QNX aarch64   | ✅ Library + demos | Cross-compiles OK (no device run) |
 | Windows x64   | ✅ Library + demos | ✅ 15/15 test cases pass (MSVC 2022 + Ninja, Win10 19045) |
+| Windows x86 (MinGW i686 cross) | ✅ 68 targets / 24 PE32 exes, system DLLs only | ✅ 15/15 tests + 8/8 demos pass (run on real Win10) |
 
 ## Event Loops: epoll / poll / select
 
