@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,50 @@ public:
         int stratum { 0 };
         int leap { -1 };  // -1 未知 / 0 正常 / 1 +1s / 2 -1s / 3 未同步
         std::string err;
+    };
+
+    using Callback = std::function<void( Result )>;
+
+    /************************************************************************
+     * @brief   内置 NTP 服务器域名常量（用户可直接选用）
+     * **********************************************************************
+     * @remarks
+     *          所有域名为 NTP over UDP 默认 123 端口。
+     *          defaultServers() 会把下列域名拼接成带优先级的默认列表。
+     *          用户也可以 setServers() 直接指定其中任意子集，例如：
+     *            sntp.setServers({ SntpClient::kAliyunMain,
+     *                              SntpClient::kTsinghua });
+     ************************************************************************/
+    struct NtpServer
+    {
+        // ---- 阿里云（公网首选，节点多、覆盖广）----
+        static constexpr const char* kAliyunMain  = "ntp.aliyun.com";   // 阿里云主节点
+        static constexpr const char* kAliyunTime1 = "time1.aliyun.com"; // 阿里云备用 1
+        static constexpr const char* kAliyunTime2 = "time2.aliyun.com"; // 阿里云备用 2
+
+        // ---- 腾讯云 ----
+        static constexpr const char* kTencentPub  = "ntppub.tencent.com"; // 腾讯云主节点
+        static constexpr const char* kTencent1    = "ntp1.tencent.com";   // 腾讯云备用 1
+        static constexpr const char* kTencent2    = "ntp2.tencent.com";   // 腾讯云备用 2
+
+        // ---- 国家授时中心 ----
+        static constexpr const char* kNtsc    = "ntp.ntsc.ac.cn";  // 中科院国家授时中心（stratum 1）
+        static constexpr const char* kPoolCn  = "pool.ntp.org.cn"; // 国内 NTP pool 池
+
+        // ---- 高校镜像站（教育网环境延迟极低）----
+        static constexpr const char* kTsinghua = "ntp.tuna.tsinghua.edu.cn"; // 清华大学 TUNA
+        static constexpr const char* kPku      = "ntp.pku.edu.cn";           // 北京大学
+        static constexpr const char* kSjtu     = "ntp.sjtu.edu.cn";          // 上海交通大学
+        static constexpr const char* kUstc     = "ntp.ustc.edu.cn";           // 中国科学技术大学
+        static constexpr const char* kWhu      = "ntp.whu.edu.cn";            // 武汉大学
+        static constexpr const char* kFudan    = "ntp.fudan.edu.cn";          // 复旦大学
+        static constexpr const char* kNju      = "ntp.nju.edu.cn";            // 南京大学
+        static constexpr const char* kHit      = "ntp.hit.edu.cn";            // 哈尔滨工业大学
+
+        // ---- 海外兜底 ----
+        static constexpr const char* kWindows  = "time.windows.com"; // 微软 NTP
+        static constexpr const char* kApple    = "time.apple.com";   // 苹果 NTP
+        static constexpr const char* kGoogle   = "time.google.com";  // Google NTP
     };
 
     /************************************************************************
@@ -115,6 +160,31 @@ public:
      * 同步阻塞调用。
      ************************************************************************/
     Result query( const std::string& server, int timeoutMs = 3000 );
+
+    /************************************************************************
+     * @brief   异步查询服务器列表时间，不阻塞当前线程
+     * @param   cb 完成后触发的回调，在内部工作线程上执行
+     * @param   timeoutMs 单次查询超时，默认 3000 毫秒
+     * **********************************************************************
+     * @remarks
+     * 内部起独立临时线程执行 query(timeoutMs)，完成后调用 cb 传入结果。
+     * 不依赖 EventLoop。
+     ************************************************************************/
+    void queryAsync( Callback cb, int timeoutMs = 3000 );
+
+    /************************************************************************
+     * @brief   异步查询指定服务器时间，不阻塞当前线程
+     * @param   server NTP 服务器地址
+     * @param   cb 完成后触发的回调，在内部工作线程上执行
+     * @param   timeoutMs 查询超时，默认 3000 毫秒
+     * **********************************************************************
+     * @remarks
+     * 内部起独立临时线程执行 query(server, timeoutMs)，完成后调用 cb。
+     * 不依赖 EventLoop。
+     ************************************************************************/
+    void queryAsync( const std::string& server,
+                     Callback cb,
+                     int timeoutMs = 3000 );
 
     /************************************************************************
      * @brief   计算校正后的当前时间

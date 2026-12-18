@@ -34,7 +34,8 @@ yynet/
 │   │   ├── iface_info.h          # 网卡枚举 / 状态
 │   │   ├── net_util.h            # 默认路由 / 多网卡 bind / DNS
 │   │   ├── ping.h                # ICMP Ping（Raw / Dgram / 子进程）
-│   │   └── sntp.h                # RFC 4330 SNTP 客户端
+│   │   ├── sntp.h                # RFC 4330 SNTP 客户端（含国内服务器常量）
+│   │   └── ssh.h                 # SSH2 客户端（libssh2，密码 / 公钥 / exec / execAsync）
 │   ├── src/                      # 实现
 │   └── platform/qnx/             # QNX 兼容修复头
 ├── demo/                         # 示例程序（BUILD_DEMO=ON）

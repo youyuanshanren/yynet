@@ -75,6 +75,58 @@ static void testSntp()
     check( "adjustedNowMs",
            diff>= -2000 && diff <= 5000,
            "diff=" + std::to_string( diff ) );
+
+    // ---- 异步查询 ----
+    section( "SntpClient queryAsync" );
+    SntpClient sntp2;
+    std::atomic<bool> sntpDone { false };
+    std::atomic<bool> sntpOk { false };
+    SntpClient::Result sntpAsyncResult;
+
+    sntp2.queryAsync(
+        "ntp.aliyun.com",
+        [ & ]( SntpClient::Result pr )
+        {
+            sntpAsyncResult = pr;
+            sntpOk          = pr.ok;
+            sntpDone        = true;
+        },
+        3000 );
+
+    bool gotSntp = waitFor( [ & ]() { return sntpDone.load(); }, 6000 );
+    check( "queryAsync callback fired",
+           gotSntp,
+           sntpAsyncResult.err );
+    if ( gotSntp && !sntpOk.load() )
+    {
+        // 阿里云挂了，再试 time.windows.com
+        sntpDone.store( false );
+        sntpOk.store( false );
+        sntp2.queryAsync(
+            "time.windows.com",
+            [ & ]( SntpClient::Result pr )
+            {
+                sntpAsyncResult = pr;
+                sntpOk          = pr.ok;
+                sntpDone        = true;
+            },
+            3000 );
+        gotSntp = waitFor( [ & ]() { return sntpDone.load(); }, 6000 );
+    }
+
+    if ( !gotSntp || !sntpOk.load() )
+    {
+        skip( "queryAsync", "no ntp reachable" );
+    }
+    else
+    {
+        check( "queryAsync ok",
+               sntpAsyncResult.utcMs> 1700000000000LL,
+               "utcMs="
+                   + std::to_string( sntpAsyncResult.utcMs )
+                   + " rttMs="
+                   + std::to_string( sntpAsyncResult.rttMs ) );
+    }
 }
 
 TEST_CASE( "SntpClient" )

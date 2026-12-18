@@ -153,6 +153,48 @@ static void testPing()
            "hits=" + std::to_string( hits.load() ) );
     cont.stopContinuous();
     check( "stopContinuous", !cont.isRunning() );
+
+    // ---- 单次异步 ping ----
+    section( "pingOnceAsync" );
+    Ping asyncPing;
+    if ( !asyncPing.init() )
+    {
+        skip( "pingOnceAsync", "ping unavailable" );
+        return;
+    }
+
+    std::atomic<bool> asyncDone { false };
+    std::atomic<bool> asyncOk { false };
+    Ping::Result asyncResult;
+    asyncPing.pingOnceAsync(
+        "127.0.0.1",
+        [ & ]( Ping::Result pr )
+        {
+            asyncResult = pr;
+            asyncOk     = pr.ok;
+            asyncDone   = true;
+        },
+        1000 );
+
+    bool gotAsync = waitFor( [ & ]() { return asyncDone.load(); }, 5000 );
+    check( "pingOnceAsync callback fired",
+           gotAsync,
+           asyncResult.err );
+#if defined( _WIN32 )
+    // Windows 回环 ping 不路由
+    if ( gotAsync && !asyncOk.load() )
+    {
+        skip( "pingOnceAsync 127.0.0.1", "windows icmp loopback" );
+    }
+    else if ( gotAsync )
+    {
+        check( "pingOnceAsync ok", asyncOk.load(), "" );
+    }
+#else
+    check( "pingOnceAsync ok",
+           asyncOk.load(),
+           "asyncOk=" + std::to_string( asyncOk.load() ) );
+#endif
 }
 
 

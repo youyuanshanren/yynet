@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include <sys/time.h>
@@ -91,9 +92,39 @@ int64_t nowEpochMs()
 
 std::vector<std::string> SntpClient::defaultServers()
 {
+    // 国内常用 NTP 服务器列表，按优先级排列：
+    //   1) 阿里云主节点  + 备用节点
+    //   2) 腾讯云主节点  + 备用节点
+    //   3) 国家授时中心 + pool 池
+    //   4) 高校镜像站（教育网延迟极低）
+    //   5) 苹果 / Windows / Google 作海外兜底
+    // 所有域名常量定义在 sntp.h 的 SntpClient::NtpServer 中。
+    using NS = NtpServer;
     return {
-        "ntp.aliyun.com", "time.windows.com", "time.apple.com",
-        "ntp.ntsc.ac.cn", "time.google.com",
+        // 阿里云
+        NS::kAliyunMain,
+        NS::kAliyunTime1,
+        NS::kAliyunTime2,
+        // 腾讯云
+        NS::kTencentPub,
+        NS::kTencent1,
+        NS::kTencent2,
+        // 国家授时中心
+        NS::kNtsc,
+        NS::kPoolCn,
+        // 高校镜像站（教育网环境下优先命中、延迟低）
+        NS::kTsinghua,
+        NS::kPku,
+        NS::kSjtu,
+        NS::kUstc,
+        NS::kWhu,
+        NS::kFudan,
+        NS::kNju,
+        NS::kHit,
+        // 海外兜底
+        NS::kWindows,
+        NS::kApple,
+        NS::kGoogle,
     };
 }
 
@@ -247,6 +278,38 @@ int64_t SntpClient::adjustedNowMs( const Result& r )
 {
     // r.localMs 是 t4，本机收包时刻；t4 + offset ≈ 服务器时刻
     return r.localMs + r.offsetMs;
+}
+
+// ---- 异步查询 ----
+
+void SntpClient::queryAsync( Callback cb, int timeoutMs )
+{
+    std::thread(
+        [ this, cb = std::move( cb ), timeoutMs ]()
+        {
+            Result r = query( timeoutMs );
+            if ( cb )
+            {
+                cb( r );
+            }
+        } )
+        .detach();
+}
+
+void SntpClient::queryAsync( const std::string& server,
+                             Callback cb,
+                             int timeoutMs )
+{
+    std::thread(
+        [ this, server, cb = std::move( cb ), timeoutMs ]()
+        {
+            Result r = query( server, timeoutMs );
+            if ( cb )
+            {
+                cb( r );
+            }
+        } )
+        .detach();
 }
 
 }  // namespace yynet

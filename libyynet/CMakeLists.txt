@@ -26,7 +26,8 @@ set(YYNET_SOURCES
     src/email_message.cpp
     src/smtp_client.cpp
     src/imap_client.cpp
-    src/email_service.cpp)
+    src/email_service.cpp
+    src/ssh.cpp)
 
 set(YYNET_HEADERS
     include/yynet/export.h
@@ -57,7 +58,8 @@ set(YYNET_HEADERS
     include/yynet/email_message.h
     include/yynet/smtp_client.h
     include/yynet/imap_client.h
-    include/yynet/email_service.h)
+    include/yynet/email_service.h
+    include/yynet/ssh.h)
 
 # ---- 库目标 ----
 if(YYNET_BUILD_SHARED)
@@ -103,15 +105,83 @@ endif()
 # ---- 平台依赖 ----
 find_package(Threads QUIET)
 
-# OpenSSL（用于 SMTP SSL/TLS）
+# OpenSSL（用于 SMTP SSL/TLS、SSH（libssh2 依赖））
 # QNX 交叉编译时 pkg-config 会泄漏宿主机 x86 的 OpenSSL（link 报
 # "file in wrong format"），且 QNX 7.1 SDP 目标不带 OpenSSL，直接禁用
+set(_yy_have_openssl FALSE)
+set(_yy_openssl_libs "")
+set(_yy_openssl_inc "")
 if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
     find_package(OpenSSL QUIET)
+    if(OPENSSL_FOUND)
+        set(_yy_have_openssl TRUE)
+        set(_yy_openssl_libs "OpenSSL::SSL;OpenSSL::Crypto")
+    else()
+        # 退回 pkg-config
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(_yy_openssl QUIET openssl)
+            if(_yy_openssl_FOUND)
+                set(_yy_have_openssl TRUE)
+                set(_yy_openssl_libs "${_yy_openssl_LIBRARIES}")
+                set(_yy_openssl_inc "${_yy_openssl_INCLUDE_DIRS}")
+            endif()
+        endif()
+    endif()
 endif()
-if(OPENSSL_FOUND AND NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+if(_yy_have_openssl)
     target_compile_definitions(yynet PUBLIC YYNET_HAVE_OPENSSL)
-    target_link_libraries(yynet PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+    if(_yy_openssl_inc)
+        target_include_directories(yynet PUBLIC ${_yy_openssl_inc})
+    endif()
+    target_link_libraries(yynet PUBLIC ${_yy_openssl_libs})
+    message(STATUS "[yynet] OpenSSL enabled")
+endif()
+
+# libssh2（用于 SSH 客户端）
+# QNX 7.1 SDP 目标不带 libssh2，直接禁用；其它平台自动探测，找不到则
+# 保留 ssh.h/stub 编译（所有接口立即返回失败），由 YYNET_HAVE_SSH 门控
+if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+    set(_yy_have_libssh2 FALSE)
+    set(_yy_ssh_libs "")
+    set(_yy_ssh_inc "")
+
+    # 头文件：手动 find_path（优先 CMAKE_PREFIX_PATH / ~/local）
+    set(_ssh_inc_hints "")
+    if(EXISTS "$ENV{HOME}/local/libssh2-dev/usr/include")
+        list(APPEND _ssh_inc_hints "$ENV{HOME}/local/libssh2-dev/usr/include")
+    endif()
+    find_path(_yy_ssh_INCLUDE_DIR libssh2.h HINTS ${CMAKE_PREFIX_PATH} ${_ssh_inc_hints})
+
+    # 库：优先 pkg-config（优先动态库，传递依赖由 .so 满足）
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(_yy_ssh QUIET libssh2)
+        if(_yy_ssh_FOUND)
+            set(_yy_ssh_libs "${_yy_ssh_LIBRARIES}")
+            if(NOT _yy_ssh_inc AND _yy_ssh_INCLUDE_DIRS)
+                set(_yy_ssh_inc "${_yy_ssh_INCLUDE_DIRS}")
+            endif()
+        endif()
+    endif()
+
+    if(NOT _yy_ssh_libs)
+        find_library(_yy_ssh_LIBRARY NAMES ssh2 libssh2
+                     HINTS ${CMAKE_PREFIX_PATH} ${CMAKE_PREFIX_PATH}/lib64)
+        if(_yy_ssh_LIBRARY)
+            set(_yy_ssh_libs "${_yy_ssh_LIBRARY};crypto;ssl;z")
+        endif()
+    endif()
+
+    if(_yy_ssh_INCLUDE_DIR AND _yy_ssh_libs)
+        set(_yy_have_libssh2 TRUE)
+        target_compile_definitions(yynet PUBLIC YYNET_HAVE_SSH)
+        target_include_directories(yynet PUBLIC ${_yy_ssh_INCLUDE_DIR})
+        target_link_libraries(yynet PUBLIC ${_yy_ssh_libs})
+        message(STATUS "[yynet] SSH enabled: header=${_yy_ssh_INCLUDE_DIR} libs=${_yy_ssh_libs}")
+    else()
+        message(STATUS "[yynet] libssh2 not found, SSH features disabled")
+    endif()
 endif()
 
 if(WIN32)

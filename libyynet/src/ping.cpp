@@ -562,6 +562,35 @@ Ping::Result Ping::pingOnceSubprocess_( const std::string& target,
     return r;
 }
 
+// ---- 单次异步 ping ----
+
+void Ping::pingOnceAsync( const std::string& target,
+                          Callback cb,
+                          int timeoutMs )
+{
+#if defined( _WIN32 )
+    if ( !inited_ )
+    {
+        init();
+    }
+#else
+    if ( fd_ == Socket::kInvalidFd && mode_ != Mode::Subprocess )
+    {
+        init();
+    }
+#endif
+    std::thread(
+        [ this, target, cb = std::move( cb ), timeoutMs ]()
+        {
+            Result r = pingOnce( target, timeoutMs );
+            if ( cb )
+            {
+                cb( r );
+            }
+        } )
+        .detach();
+}
+
 // ---- 连续 ping ----
 
 void Ping::startContinuous( const std::string& target,
