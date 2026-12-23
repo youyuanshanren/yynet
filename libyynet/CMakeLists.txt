@@ -27,8 +27,12 @@ set(YYNET_SOURCES
     src/smtp_client.cpp
     src/imap_client.cpp
     src/email_service.cpp
-    src/ssh.cpp
     src/log.cpp)
+
+# SSH 仅在非 QNX 平台编译（QNX 7.1 SDP 不带 libssh2，ssh.cpp 的 GCC 8.3 兼容性问题也无法解决）
+if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+    list(APPEND YYNET_SOURCES src/ssh.cpp)
+endif()
 
 set(YYNET_HEADERS
     include/yynet/export.h

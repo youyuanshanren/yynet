@@ -126,9 +126,9 @@ _pkg_qnx() {
     source "$HQX_TOOLCHAIN_PATH/qnxsdp-env.sh"
     local _broot="$_PROJ_DIR/build-pkg/qnx-aarch64"
     _build qnx-aarch64 "$_broot/shared" ON \
-        -DCMAKE_TOOLCHAIN_FILE="$_YYNET_QNX_TOOLCHAIN"
+        -DCMAKE_TOOLCHAIN_FILE="$YYNET_QNX_TOOLCHAIN"
     _build qnx-aarch64 "$_broot/static" OFF \
-        -DCMAKE_TOOLCHAIN_FILE="$_YYNET_QNX_TOOLCHAIN" -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DCMAKE_TOOLCHAIN_FILE="$YYNET_QNX_TOOLCHAIN" -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     _collect qnx-aarch64 "$_broot/shared"
     _collect qnx-aarch64 "$_broot/static"
 }
