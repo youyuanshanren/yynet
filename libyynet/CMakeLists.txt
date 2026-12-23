@@ -106,11 +106,11 @@ endif()
 find_package(Threads QUIET)
 
 # OpenSSL（用于 SMTP SSL/TLS、SSH（libssh2 依赖）） QNX 交叉编译时 pkg-config 会泄漏宿主机 x86 的 OpenSSL（link 报 "file in wrong format"），且
-# QNX 7.1 SDP 目标不带 OpenSSL，直接禁用
+# QNX 7.1 SDP 目标不带 OpenSSL，直接禁用；Android NDK 也不带 OpenSSL，同样禁用
 set(_yy_have_openssl FALSE)
 set(_yy_openssl_libs "")
 set(_yy_openssl_inc "")
-if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX") AND NOT ANDROID)
     find_package(OpenSSL QUIET)
     if(OPENSSL_FOUND)
         set(_yy_have_openssl TRUE)
@@ -137,8 +137,8 @@ if(_yy_have_openssl)
     message(STATUS "[yynet] OpenSSL enabled")
 endif()
 
-# libssh2（用于 SSH 客户端） QNX 7.1 SDP 目标不带 libssh2，直接禁用；其它平台自动探测，找不到则 保留 ssh.h/stub 编译（所有接口立即返回失败），由 YYNET_HAVE_SSH 门控
-if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
+# libssh2（用于 SSH 客户端） QNX 7.1 SDP / Android NDK 不带 libssh2，直接禁用；其它平台自动探测，找不到则 保留 ssh.h/stub 编译（所有接口立即返回失败），由 YYNET_HAVE_SSH 门控
+if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX") AND NOT ANDROID)
     set(_yy_have_libssh2 FALSE)
     set(_yy_ssh_libs "")
     set(_yy_ssh_inc "")
