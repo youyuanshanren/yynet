@@ -1,8 +1,7 @@
 # generate_docs.cmake — Doxygen documentation generation for yynet
 #
-# Called from root CMakeLists.txt when YYNET_BUILD_DOC=ON.
-# If Doxygen is not found, this script silently returns (no error).
-# Set YYNET_BUILD_DOC_PDF=ON to also generate PDF (requires LaTeX).
+# Called from root CMakeLists.txt when YYNET_BUILD_DOC=ON. If Doxygen is not found, this script silently returns (no
+# error). Set YYNET_BUILD_DOC_PDF=ON to also generate PDF (requires LaTeX).
 
 # ---------------------------------------------------------------------------
 # Find Doxygen
@@ -11,8 +10,7 @@ find_package(Doxygen QUIET)
 
 if(NOT DOXYGEN_FOUND)
     message(STATUS "Doxygen not found — documentation will not be built. "
-                   "Install Doxygen (https://www.doxygen.nl/) and re-configure "
-                   "with -DYYNET_BUILD_DOC=ON to enable.")
+                   "Install Doxygen (https://www.doxygen.nl/) and re-configure " "with -DYYNET_BUILD_DOC=ON to enable.")
     return()
 endif()
 
@@ -47,7 +45,7 @@ if(YYNET_BUILD_DOC_PDF)
             set(YYNET_LATEX_ARGS "")
         else()
             message(WARNING "Neither pdflatex nor tectonic found — PDF generation disabled. "
-                           "Install texlive or tectonic to enable PDF output.")
+                            "Install texlive or tectonic to enable PDF output.")
             set(YYNET_GENERATE_LATEX "NO")
         endif()
     endif()
@@ -62,14 +60,11 @@ set(YYNET_DOXYFILE_OUT "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile.configured")
 
 file(READ "${YYNET_DOXYFILE}" YYNET_DOXYFILE_CONTENT)
 
-string(REPLACE "@PROJECT_VERSION@" "${PROJECT_VERSION}"
-       YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
-string(REPLACE "@yynet_SOURCE_DIR@" "${yynet_SOURCE_DIR}"
-       YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
-string(REPLACE "@CMAKE_CURRENT_BINARY_DIR@" "${CMAKE_CURRENT_BINARY_DIR}"
-       YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
-string(REPLACE "@GENERATE_LATEX@" "${YYNET_GENERATE_LATEX}"
-       YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
+string(REPLACE "@PROJECT_VERSION@" "${PROJECT_VERSION}" YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
+string(REPLACE "@yynet_SOURCE_DIR@" "${yynet_SOURCE_DIR}" YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
+string(REPLACE "@CMAKE_CURRENT_BINARY_DIR@" "${CMAKE_CURRENT_BINARY_DIR}" YYNET_DOXYFILE_CONTENT
+               "${YYNET_DOXYFILE_CONTENT}")
+string(REPLACE "@GENERATE_LATEX@" "${YYNET_GENERATE_LATEX}" YYNET_DOXYFILE_CONTENT "${YYNET_DOXYFILE_CONTENT}")
 
 file(WRITE "${YYNET_DOXYFILE_OUT}" "${YYNET_DOXYFILE_CONTENT}")
 
@@ -83,8 +78,7 @@ add_custom_target(
     COMMAND ${DOXYGEN_EXECUTABLE} "${YYNET_DOXYFILE_OUT}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     COMMENT "Generating Doxygen documentation (output: ${YYNET_DOC_OUT_DIR})"
-    VERBATIM
-)
+    VERBATIM)
 
 # ---------------------------------------------------------------------------
 # PDF compilation (POST_BUILD)
@@ -94,13 +88,13 @@ if(YYNET_GENERATE_LATEX STREQUAL "YES")
     set(YYNET_PDF_OUT "${YYNET_LATEX_DIR}/refman.pdf")
 
     add_custom_command(
-        TARGET docs POST_BUILD
+        TARGET docs
+        POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "Compiling PDF documentation..."
         COMMAND ${YYNET_LATEX_CMD} ${YYNET_LATEX_ARGS} refman.tex
         WORKING_DIRECTORY "${YYNET_LATEX_DIR}"
         COMMENT "Compiling PDF (output: ${YYNET_PDF_OUT})"
-        VERBATIM
-    )
+        VERBATIM)
 endif()
 
 # Install docs (optional — only if DESTDIR or CMAKE_INSTALL_PREFIX is set)
@@ -108,5 +102,4 @@ install(
     DIRECTORY "${YYNET_DOC_OUT_DIR}/"
     DESTINATION "${CMAKE_INSTALL_DOCDIR}/doxygen/html"
     OPTIONAL
-    COMPONENT documentation
-)
+    COMPONENT documentation)

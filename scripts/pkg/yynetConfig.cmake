@@ -1,28 +1,19 @@
 # =============================================================================
 # yynetConfig.cmake — find_package(yynet) 支持（预编译包）
 #
-# 用法（消费方，任选其一）：
-#   find_package(yynet REQUIRED HINTS ${CMAKE_SOURCE_DIR}/3rd/yynet/cmake/yynet
-#                NO_CMAKE_FIND_ROOT_PATH)
-#   target_link_libraries(<tgt> PRIVATE yynet::yynet)
+# 用法（消费方，任选其一）： find_package(yynet REQUIRED HINTS ${CMAKE_SOURCE_DIR}/3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
+# target_link_libraries(<tgt> PRIVATE yynet::yynet)
 #
-# 提供目标：
-#   yynet::yynet        —— 按 YYNET_USE_SHARED 指向下面两者之一（默认静态）
-#   yynet::yynet_static —— libyynet.a
-#   yynet::yynet_shared —— libyynet.so
+# 提供目标： yynet::yynet        —— 按 YYNET_USE_SHARED 指向下面两者之一（默认静态） yynet::yynet_static —— libyynet.a yynet::yynet_shared
+# —— libyynet.so
 #
-# 输出变量：
-#   YYNET_FOUND / YYNET_VERSION / YYNET_INCLUDE_DIR / YYNET_LIBRARY
-#   YYNET_RUNTIME_LIBS —— 选择动态链接时需要随可执行文件部署的 .so 列表
+# 输出变量： YYNET_FOUND / YYNET_VERSION / YYNET_INCLUDE_DIR / YYNET_LIBRARY YYNET_RUNTIME_LIBS —— 选择动态链接时需要随可执行文件部署的 .so 列表
 #
-# 选项：
-#   YYNET_USE_SHARED  ON=动态链接 libyynet.so，OFF=静态链接 libyynet.a（默认 OFF）
+# 选项： YYNET_USE_SHARED  ON=动态链接 libyynet.so，OFF=静态链接 libyynet.a（默认 OFF）
 #
-# 平台目录（lib/<dir>）由工具链自动选择：
-#   Android(NDK arm64) → android-arm64；QNX → qnx-aarch64；Linux x86_64 → linux-x64
+# 平台目录（lib/<dir>）由工具链自动选择： Android(NDK arm64) → android-arm64；QNX → qnx-aarch64；Linux x86_64 → linux-x64
 #
-# 注意：imported 库目标是 GLOBAL 的，但 ALIAS（yynet::yynet）只有目录作用域；
-# 同一工程多处 find_package 时对"目标已存在"的情形只做补建 ALIAS。
+# 注意：imported 库目标是 GLOBAL 的，但 ALIAS（yynet::yynet）只有目录作用域； 同一工程多处 find_package 时对"目标已存在"的情形只做补建 ALIAS。
 # =============================================================================
 
 # 本文件位于 3rd/yynet/cmake/yynet/
@@ -39,13 +30,15 @@ if(NOT TARGET yynet::yynet_static AND NOT TARGET yynet::yynet_shared)
         set(_YYNET_PLATFORM "android-arm64")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "QNX")
         set(_YYNET_PLATFORM "qnx-aarch64")
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
-           AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND NOT CMAKE_CROSSCOMPILING)
+    elseif(
+        CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND CMAKE_SIZEOF_VOID_P EQUAL 8
+        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"
+        AND NOT CMAKE_CROSSCOMPILING)
         set(_YYNET_PLATFORM "linux-x64")
     else()
-        message(FATAL_ERROR
-            "yynet: 无匹配的预编译平台目录（当前 ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}）。"
-            "已提供：linux-x64 / android-arm64 / qnx-aarch64。")
+        message(FATAL_ERROR "yynet: 无匹配的预编译平台目录（当前 ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}）。"
+                            "已提供：linux-x64 / android-arm64 / qnx-aarch64。")
     endif()
 
     set(_YYNET_LIBDIR "${_YYNET_ROOT}/lib/${_YYNET_PLATFORM}")
@@ -59,17 +52,17 @@ if(NOT TARGET yynet::yynet_static AND NOT TARGET yynet::yynet_shared)
     # ---- 静态库目标 ----
     if(EXISTS "${_YYNET_LIBDIR}/libyynet.a")
         add_library(yynet::yynet_static STATIC IMPORTED GLOBAL)
-        set_target_properties(yynet::yynet_static PROPERTIES
-            IMPORTED_LOCATION "${_YYNET_LIBDIR}/libyynet.a"
-            INTERFACE_INCLUDE_DIRECTORIES "${YYNET_INCLUDE_DIR}"
-            INTERFACE_COMPILE_DEFINITIONS "YYNET_STATIC")
+        set_target_properties(
+            yynet::yynet_static
+            PROPERTIES IMPORTED_LOCATION "${_YYNET_LIBDIR}/libyynet.a"
+                       INTERFACE_INCLUDE_DIRECTORIES "${YYNET_INCLUDE_DIR}"
+                       INTERFACE_COMPILE_DEFINITIONS "YYNET_STATIC")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_link_libraries(yynet::yynet_static INTERFACE Threads::Threads)
         elseif(CMAKE_SYSTEM_NAME STREQUAL "QNX")
             target_link_libraries(yynet::yynet_static INTERFACE socket)
         endif()
-        # Android：bionic 自带 pthread，无需补链
-        # 依赖此传导在最终链接期剔除未用函数控体积
+        # Android：bionic 自带 pthread，无需补链 依赖此传导在最终链接期剔除未用函数控体积
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
             target_link_options(yynet::yynet_static INTERFACE -Wl,--gc-sections)
         endif()
@@ -78,10 +71,11 @@ if(NOT TARGET yynet::yynet_static AND NOT TARGET yynet::yynet_shared)
     # ---- 动态库目标 ----
     if(EXISTS "${_YYNET_LIBDIR}/libyynet.so")
         add_library(yynet::yynet_shared SHARED IMPORTED GLOBAL)
-        set_target_properties(yynet::yynet_shared PROPERTIES
-            IMPORTED_LOCATION "${_YYNET_LIBDIR}/libyynet.so"
-            IMPORTED_SONAME "libyynet.so"
-            INTERFACE_INCLUDE_DIRECTORIES "${YYNET_INCLUDE_DIR}")
+        set_target_properties(
+            yynet::yynet_shared
+            PROPERTIES IMPORTED_LOCATION "${_YYNET_LIBDIR}/libyynet.so"
+                       IMPORTED_SONAME "libyynet.so"
+                       INTERFACE_INCLUDE_DIRECTORIES "${YYNET_INCLUDE_DIR}")
         if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
             target_link_libraries(yynet::yynet_shared INTERFACE socket)
         endif()
@@ -134,7 +128,8 @@ if(YYNET_USE_SHARED AND TARGET yynet::yynet_shared)
 endif()
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(yynet
+find_package_handle_standard_args(
+    yynet
     REQUIRED_VARS YYNET_INCLUDE_DIR YYNET_LIBRARY
     VERSION_VAR YYNET_VERSION)
 

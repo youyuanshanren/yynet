@@ -20,7 +20,7 @@
 
 #include <cstddef>
 
-#if defined( _WIN32 )
+#if defined(_WIN32)
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -31,14 +31,14 @@
 #endif
 
 // winsock2.h 必须在 windows.h 之前包含
+#include <basetsd.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <basetsd.h>
 
 // Windows SDK 把 sockaddr_un / UNIX_PATH_MAX 放在 afunix.h（共享头）。
 // 需要 Windows 10 1803 及以上才真正支持 AF_UNIX 套接字。
-#if defined( __has_include )
-#if __has_include( <afunix.h> )
+#if defined(__has_include)
+#if __has_include(<afunix.h> )
 #include <afunix.h>
 #define YYNET_HAS_AFUNIX_HEADER 1
 #endif
@@ -52,13 +52,13 @@ typedef int socklen_t;
 
 // MinGW 的 corecrt.h 已定义 ssize_t 并置 _SSIZE_T_DEFINED，
 // 重复定义会与 SSIZE_T（带 __w64 修饰）冲突
-#if !defined( YYNET_SSIZE_T_DEFINED ) && !defined( _SSIZE_T_DEFINED )
+#if !defined(YYNET_SSIZE_T_DEFINED) && !defined(_SSIZE_T_DEFINED)
 #define YYNET_SSIZE_T_DEFINED
 typedef SSIZE_T ssize_t;
 #endif
 
 // ---- 特性宏 ----
-#if defined( YYNET_HAS_AFUNIX_HEADER )
+#if defined(YYNET_HAS_AFUNIX_HEADER)
 #define YYNET_HAS_UNIX_SOCKET 1
 #else
 #define YYNET_HAS_UNIX_SOCKET 0
@@ -69,14 +69,14 @@ typedef SSIZE_T ssize_t;
 #define YYNET_HAS_SELECT 1
 #define YYNET_HAS_EPOLL 0
 
-#else  // POSIX (Linux / Android / QNX / macOS)
+#else // POSIX (Linux / Android / QNX / macOS)
 
 // ---- 特性宏 ----
 #define YYNET_HAS_UNIX_SOCKET 1
 #define YYNET_HAS_POLL 1
 #define YYNET_HAS_SELECT 1
 
-#if defined( __linux__ )
+#if defined(__linux__)
 #define YYNET_HAS_EPOLL 1
 #else
 #define YYNET_HAS_EPOLL 0
@@ -92,7 +92,7 @@ typedef SSIZE_T ssize_t;
 #include <sys/un.h>
 #include <unistd.h>
 
-#endif  // _WIN32
+#endif // _WIN32
 
 // ---- 紧凑对齐 ----
 // MSVC 用 __pragma，GCC/Clang 不支持 __pragma，用等价的 _Pragma。
@@ -100,12 +100,12 @@ typedef SSIZE_T ssize_t;
 //   YYNET_PACK_BEGIN
 //   struct X { ... } YYNET_PACKED;
 //   YYNET_PACK_END
-#if defined( _MSC_VER )
-#define YYNET_PACK_BEGIN __pragma( pack( push, 1 ) )
-#define YYNET_PACK_END __pragma( pack( pop ) )
+#if defined(_MSC_VER)
+#define YYNET_PACK_BEGIN __pragma(pack(push, 1))
+#define YYNET_PACK_END __pragma(pack(pop))
 #define YYNET_PACKED
 #else
-#define YYNET_PACK_BEGIN _Pragma( "pack(push, 1)" )
-#define YYNET_PACK_END _Pragma( "pack(pop)" )
-#define YYNET_PACKED __attribute__( ( packed ) )
+#define YYNET_PACK_BEGIN _Pragma("pack(push, 1)")
+#define YYNET_PACK_END _Pragma("pack(pop)")
+#define YYNET_PACKED __attribute__((packed))
 #endif

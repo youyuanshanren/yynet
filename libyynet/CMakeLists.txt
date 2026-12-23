@@ -71,19 +71,17 @@ else()
 endif()
 add_library(yynet::yynet ALIAS yynet)
 
-target_include_directories(yynet
-    PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-            $<INSTALL_INTERFACE:include>
+target_include_directories(
+    yynet
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_compile_features(yynet PUBLIC cxx_std_17)
 
-# QNX 7.1 SDP + GNU libstdc++（gcc_ntoaarch64le_gpp）兼容：
-# <yvals.h> 定义 _C2=1 破坏 libstdc++ <map>，用前缀头先展开再 undef。
+# QNX 7.1 SDP + GNU libstdc++（gcc_ntoaarch64le_gpp）兼容： <yvals.h> 定义 _C2=1 破坏 libstdc++ <map>，用前缀头先展开再 undef。
 if(QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX")
-    target_compile_options(yynet PRIVATE
-        "-include" "${CMAKE_CURRENT_SOURCE_DIR}/platform/qnx/qnx_gpp_fix.h")
-    set(CMAKE_CXX_EXTENSIONS ON)   # 严格 c++17 下 <chrono>/<mutex> 解析异常
+    target_compile_options(yynet PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/platform/qnx/qnx_gpp_fix.h")
+    set(CMAKE_CXX_EXTENSIONS ON) # 严格 c++17 下 <chrono>/<mutex> 解析异常
 endif()
 
 if(YYNET_USE_SELECT)
@@ -105,9 +103,8 @@ endif()
 # ---- 平台依赖 ----
 find_package(Threads QUIET)
 
-# OpenSSL（用于 SMTP SSL/TLS、SSH（libssh2 依赖））
-# QNX 交叉编译时 pkg-config 会泄漏宿主机 x86 的 OpenSSL（link 报
-# "file in wrong format"），且 QNX 7.1 SDP 目标不带 OpenSSL，直接禁用
+# OpenSSL（用于 SMTP SSL/TLS、SSH（libssh2 依赖）） QNX 交叉编译时 pkg-config 会泄漏宿主机 x86 的 OpenSSL（link 报 "file in wrong format"），且
+# QNX 7.1 SDP 目标不带 OpenSSL，直接禁用
 set(_yy_have_openssl FALSE)
 set(_yy_openssl_libs "")
 set(_yy_openssl_inc "")
@@ -138,9 +135,7 @@ if(_yy_have_openssl)
     message(STATUS "[yynet] OpenSSL enabled")
 endif()
 
-# libssh2（用于 SSH 客户端）
-# QNX 7.1 SDP 目标不带 libssh2，直接禁用；其它平台自动探测，找不到则
-# 保留 ssh.h/stub 编译（所有接口立即返回失败），由 YYNET_HAVE_SSH 门控
+# libssh2（用于 SSH 客户端） QNX 7.1 SDP 目标不带 libssh2，直接禁用；其它平台自动探测，找不到则 保留 ssh.h/stub 编译（所有接口立即返回失败），由 YYNET_HAVE_SSH 门控
 if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
     set(_yy_have_libssh2 FALSE)
     set(_yy_ssh_libs "")
@@ -166,8 +161,10 @@ if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
     endif()
 
     if(NOT _yy_ssh_libs)
-        find_library(_yy_ssh_LIBRARY NAMES ssh2 libssh2
-                     HINTS ${CMAKE_PREFIX_PATH} ${CMAKE_PREFIX_PATH}/lib64)
+        find_library(
+            _yy_ssh_LIBRARY
+            NAMES ssh2 libssh2
+            HINTS ${CMAKE_PREFIX_PATH} ${CMAKE_PREFIX_PATH}/lib64)
         if(_yy_ssh_LIBRARY)
             set(_yy_ssh_libs "${_yy_ssh_LIBRARY};crypto;ssl;z")
         endif()
@@ -185,8 +182,7 @@ if(NOT (QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX"))
 endif()
 
 if(WIN32)
-    # ws2_32 : Winsock2 套接字
-    # iphlpapi: IcmpSendEcho（ping）、GetAdaptersAddresses（网卡枚举）
+    # ws2_32 : Winsock2 套接字 iphlpapi: IcmpSendEcho（ping）、GetAdaptersAddresses（网卡枚举）
     target_link_libraries(yynet PUBLIC ws2_32 iphlpapi)
     target_compile_definitions(yynet PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 elseif(UNIX)
@@ -205,33 +201,35 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-install(TARGETS yynet
-    EXPORT  yynetTargets
+install(
+    TARGETS yynet
+    EXPORT yynetTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    INCLUDES
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-install(DIRECTORY include/yynet
+install(
+    DIRECTORY include/yynet
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    FILES_MATCHING PATTERN "*.h")
+    FILES_MATCHING
+    PATTERN "*.h")
 
-install(EXPORT yynetTargets
-    FILE      yynetTargets.cmake
+install(
+    EXPORT yynetTargets
+    FILE yynetTargets.cmake
     NAMESPACE yynet::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/yynet)
 
 configure_package_config_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/yynetConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/yynetConfig.cmake
+    ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/yynetConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/yynetConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/yynet)
 
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/yynetConfigVersion.cmake
-    VERSION       ${PROJECT_VERSION}
+    VERSION ${PROJECT_VERSION}
     COMPATIBILITY SameMajorVersion)
 
-install(FILES
-    ${CMAKE_CURRENT_BINARY_DIR}/yynetConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/yynetConfigVersion.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/yynet)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/yynetConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/yynetConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/yynet)
