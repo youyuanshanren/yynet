@@ -27,7 +27,8 @@ set(YYNET_SOURCES
     src/smtp_client.cpp
     src/imap_client.cpp
     src/email_service.cpp
-    src/ssh.cpp)
+    src/ssh.cpp
+    src/log.cpp)
 
 set(YYNET_HEADERS
     include/yynet/export.h
@@ -59,7 +60,8 @@ set(YYNET_HEADERS
     include/yynet/smtp_client.h
     include/yynet/imap_client.h
     include/yynet/email_service.h
-    include/yynet/ssh.h)
+    include/yynet/ssh.h
+    include/yynet/log.h)
 
 # ---- 库目标 ----
 if(YYNET_BUILD_SHARED)
