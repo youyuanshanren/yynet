@@ -6,3 +6,4 @@ dist/
 *.a
 *.so
 compile_commands.json
+.clangd
