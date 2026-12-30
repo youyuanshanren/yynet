@@ -18,6 +18,11 @@ option(YYNET_USE_SELECT "Force select() fallback even on Linux" OFF)
 option(YYNET_BUILD_DOC "Build Doxygen documentation (requires Doxygen installed)" OFF)
 option(YYNET_BUILD_DOC_PDF "Also generate PDF documentation (requires LaTeX)" OFF)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/YyBuildEnv.cmake")
+yy_print_build_env(
+    PREFIX "[yynet]"
+    VARS   YYNET_BUILD_SHARED BUILD_DEMO BUILD_TESTS YYNET_USE_SELECT)
+
 # ---- MSVC 编译选项 ----
 # 本工程源码统一为 UTF-8 无 BOM，且注释中含大量中文。MSVC 默认按系统 ANSI 代码页（本机为 936/GBK）解码源文件，会把中文注释里的字节误判成引号/反斜杠， 直接导致语法错误（常见表现为 "syntax
 # error: '}'" 与 "unexpected end-of-file"）。 因此必须显式加 /utf-8，让编译器按 UTF-8 解码源码与字符串字面量。
