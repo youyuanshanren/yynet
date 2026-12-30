@@ -1,11 +1,27 @@
 @PACKAGE_INIT@
 
+# yynet 包配置：第三方工程通过
+#   find_package(yynet CONFIG REQUIRED)
+# 获得导入目标 yynet::yynet（静态库/共享库）。
+#
+# 本文件由 libyynet/CMakeLists.txt 的 configure_package_config_file() 生成，
+# 随 install(EXPORT yynetTargets ...) 一同安装到:
+#   <prefix>/<libdir>/cmake/yynet/
+
 include(CMakeFindDependencyMacro)
 
-# 静态库/共享库都以 Threads::Threads 作为 PUBLIC 依赖（Android/QNX 除外）
-if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
-    find_dependency(Threads)
-endif()
+# 统一策略（yy* 系工程包配置一致）：无条件声明 Threads 依赖。
+# FindThreads 在所有目标平台均成功：Linux/macOS 链 pthread；Android(bionic)
+# 与 QNX 的 pthread 内置于 libc；Windows 走系统线程、无需线程库。
+# 静态库的 PRIVATE 依赖会以 $<LINK_ONLY:Threads::Threads> 泄漏进导出目标，
+# 故任何平台消费都必须先让该目标存在，不能按平台裁剪。
+find_dependency(Threads)
+
+# OpenSSL：上游构建时以 find_package(OpenSSL) 目标方式 PUBLIC 链接（SMTP
+# SSL/TLS），若构建时启用了 OpenSSL，导出目标会引用 OpenSSL::SSL/Crypto，
+# 下游必须同样 find_package。未安装 OpenSSL 的机器上构建的包则无此依赖，
+# 这里做成静默探测，两边行为对齐。
+find_dependency(OpenSSL)
 
 include("${CMAKE_CURRENT_LIST_DIR}/yynetTargets.cmake")
 

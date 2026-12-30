@@ -91,7 +91,7 @@ adb shell "chmod +x /data/local/tmp/test_yynet && /data/local/tmp/test_yynet"
 ```bash
 source /path/to/qnx-sdp/qnxsdp-env.sh
 cmake -S . -B build-qnx-aarch64 \
-    -DCMAKE_TOOLCHAIN_FILE=/path/to/qnx-aarch64.toolchain.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/qnx-aarch64.toolchain.cmake \
     -DBUILD_DEMO=ON -DBUILD_TESTS=ON
 cmake --build build-qnx-aarch64 -j$(nproc)
 ```

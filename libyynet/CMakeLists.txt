@@ -65,7 +65,8 @@ set(YYNET_HEADERS
     include/yynet/imap_client.h
     include/yynet/email_service.h
     include/yynet/ssh.h
-    include/yynet/log.h)
+    include/yynet/log.h
+    include/yynet/version.h)
 
 # ---- 库目标 ----
 if(YYNET_BUILD_SHARED)
@@ -83,6 +84,18 @@ target_include_directories(
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_compile_features(yynet PUBLIC cxx_std_17)
+
+# ---- 版本与构建信息：git 短码 + __DATE__/__TIME__，每次构建刷新 ----
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/YyBuildInfo.cmake)
+yy_add_build_info(yynet
+    SOURCE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/..
+    HEADER      yynet/version.h
+    GEN_FILE    yynet_build_info.cpp
+    LABEL       yynet
+    NAMESPACE   yynet
+    VERSION     ${PROJECT_VERSION}
+    LOG_HEADER  yynet/log.h
+    LOG_MACRO   YYNET_LOG_INFO)
 
 # QNX 7.1 SDP + GNU libstdc++（gcc_ntoaarch64le_gpp）兼容： <yvals.h> 定义 _C2=1 破坏 libstdc++ <map>，用前缀头先展开再 undef。
 if(QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX")

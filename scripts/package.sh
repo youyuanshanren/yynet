@@ -26,7 +26,7 @@
 #   ANDROID_NDK         Android NDK 路径
 #   ANDROID_PLATFORM    android-api（默认 android-28）
 #   HQX_TOOLCHAIN_PATH  QNX SDP 路径
-#   YYNET_QNX_TOOLCHAIN QNX aarch64 工具链文件（默认复用 yytools 的）
+#   YYNET_QNX_TOOLCHAIN QNX aarch64 工具链文件（默认本仓 cmake/qnx-aarch64.toolchain.cmake）
 # =============================================================================
 set -euo pipefail
 
@@ -36,7 +36,7 @@ _DIST_DIR="$_PROJ_DIR/dist/yynet"
 : "${HQX_TOOLCHAIN_PATH:=/mnt/hdd_data/03-Project/00-toolchain/qnx710_hqx4560_es11}"
 : "${ANDROID_PLATFORM:=android-28}"
 : "${ANDROID_NDK:=/home/wangyongliang/android/ndk/android-ndk-r27d}"
-: "${YYNET_QNX_TOOLCHAIN:=/mnt/hdd_data/05-git/yytools/cmake/qnx-aarch64.toolchain.cmake}"
+: "${YYNET_QNX_TOOLCHAIN:=$_PROJ_DIR/cmake/qnx-aarch64.toolchain.cmake}"
 
 _PLATFORMS=()
 _DO_CLEAN=0
@@ -169,7 +169,7 @@ echo "[pkg] 生成 MANIFEST.txt ..."
     echo "# 构建配置（各平台均为 Release，shared + static 双模式）："
     echo "#   linux-x64      build-pkg/linux-x64/{shared,static}"
     echo "#   android-arm64  build-pkg/android-arm64/{shared,static}  NDK arm64-v8a $ANDROID_PLATFORM"
-    echo "#   qnx-aarch64    build-pkg/qnx-aarch64/{shared,static}   qcc gcc_ntoaarch64le_gpp（-include qnx_gpp_fix.h）"
+    echo "#   qnx-aarch64    build-pkg/qnx-aarch64/{shared,static}   qcc gcc_ntoaarch64le（LLVM libc++，std::__1；保留 -include qnx_gpp_fix.h 兼容前缀）"
     echo
     echo "# 产物校验（sha256）："
     (cd "$_DIST_DIR" && find lib -type f | sort | xargs sha256sum)

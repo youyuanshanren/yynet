@@ -24,7 +24,8 @@
  * not redefined), then #undef _C2. Afterwards _C2 is no longer a macro
  * in the translation unit.
  *
- * Forced in via the -include option (see CMakeLists.txt QNX branch).
+ * Forced in via the -include option (see the QNX branch of the project's
+ * CMakeLists).
  * ====================================================================== */
 
 #ifndef _YVALS
