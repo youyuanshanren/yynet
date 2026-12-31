@@ -23,6 +23,10 @@
 #include <thread>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/time.h>
+#endif
+
 #include "yynet/compat.h"
 #include "yynet/email_message.h"
 #include "yynet/email_service.h"

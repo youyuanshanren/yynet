@@ -241,7 +241,11 @@ std::vector<SocketAddress> SocketAddress::resolve(const std::string &host,
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC; // IPv4 / IPv6 都要
   hints.ai_socktype = SOCK_STREAM;
+#if defined(AI_ADDRCONFIG)
   hints.ai_flags = AI_ADDRCONFIG;
+#else
+  hints.ai_flags = 0; // QNX 没有 AI_ADDRCONFIG
+#endif
 
   addrinfo *res = nullptr;
   int rc =

@@ -272,8 +272,8 @@ bool NetUtil::prefixMatches(const std::string &dstIp,
     return false;
   }
   // inet_pton 写入的是网络字节序，先转主机序再做掩码运算
-  dst = ::ntohl(dst);
-  net = ::ntohl(net);
+  dst = ntohl(dst);
+  net = ntohl(net);
   uint32_t mask = (prefixLen == 0) ? 0u : (0xFFFFFFFFu << (32 - prefixLen));
   return (dst & mask) == (net & mask);
 }
