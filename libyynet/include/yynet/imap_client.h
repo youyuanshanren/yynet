@@ -10,8 +10,10 @@
  * **********************************************************************
  * @remarks
  *          IMAP 协议客户端，支持：
- *            - SSL/TLS 连接（端口 993，隐式 TLS）
- *            - LOGIN 认证
+ *            - SSL/TLS 连接（端口 993，隐式 TLS，校验证书链与主机名/SNI）
+ *            - 明文连接（端口 143 配合 useSsl=false；部分服务器如 139 的 143
+ * 不支持 STARTTLS）
+ *            - LOGIN 认证（quoted-string 转义，错误信息不回显密码）
  *            - SELECT INBOX
  *            - SEARCH 搜索邮件
  *            - FETCH 读取邮件
@@ -193,36 +195,51 @@ public:
   const std::string &error() const;
 
 private:
-  // 发送 IMAP 命令并等待响应
-  bool sendCommand(const std::string &tag, const std::string &cmd);
+  // 关闭连接并释放 SSL 资源（幂等）
+  void closeConnection();
 
-  // 发送 IMAP 命令并返回完整响应（用于需要解析响应的方法）
+  // 发送 IMAP 命令并等待 tagged OK，失败时 error_ 使用
+  // displayCmd（避免泄露密码）
+  bool sendCommand(const std::string &tag, const std::string &cmd,
+                   const std::string &displayCmd = "");
+
+  // 发送 IMAP 命令并返回完整响应（含未标记行，literal 以占位符替代），并校验
+  // tagged OK
   bool sendCommandEx(const std::string &tag, const std::string &cmd,
-                     std::string &resp);
+                     std::string &resp,
+                     std::vector<std::string> *literals = nullptr);
 
-  // 读取一行响应
+  bool writeRaw(const std::string &data, int timeoutMs);
+  bool readExact(size_t n, std::string &data, int timeoutMs);
+
+  // 读取一行响应（去除 \r\n，保留跨 recv 缓冲）
   bool readLine(std::string &line, int timeoutMs);
 
-  // 读取直到 tagged 响应（tag + OK/NO/BAD）
-  bool readTaggedResponse(const std::string &tag, std::string &response);
+  // 读取直到 tagged 响应（tag + 空格开头的一行），正确处理响应内 {size} literal
+  bool readTaggedResponse(const std::string &tag, std::string &response,
+                          std::vector<std::string> *literals = nullptr);
 
-  // 读取多行数据（literal data，如 FETCH RFC822）
-  bool readLiteralData(std::string &data, int timeoutMs);
+  // 解析响应中的 tagged 行是否为 OK，找不到返回 false
+  static bool isTaggedOk(const std::string &tag, const std::string &response);
 
   // 解析 SEARCH 响应
-  std::vector<uint32_t> parseSearchResponse(const std::string &resp);
+  static std::vector<uint32_t> parseSearchResponse(const std::string &resp);
 
-  // 解析 ENVELOPE 响应
-  static EmailSummary parseEnvelope(const std::string &envelope);
+  // 从一条完整的 "* N FETCH (...)" 文本解析摘要
+  static bool parseFetchSummary(const std::string &fetchBlock,
+                                EmailSummary &sum);
 
   std::string host_;
   uint16_t port_;
   bool useSsl_;
 
-  Socket::FdType fd_{Socket::kInvalidFd};
+  Socket sock_; // RAII 拥有 fd 所有权
   void *sslCtx_ = nullptr;
   void *ssl_ = nullptr;
 
+  std::string recvBuf_;         // 跨 recv 保留字节（含 literal 后续字节）
+  std::string selectedMailbox_; // 最近 select 成功的邮箱名
+  int timeoutMs_ = 10000;       // connect 指定的默认读写超时
   uint32_t nextTag_ = 1;
   std::string error_;
 };

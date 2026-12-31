@@ -35,7 +35,7 @@ Cpp11BracedListStyle: true
 DeriveLineEnding: true
 DerivePointerAlignment: false
 DisableFormat: false
-EmptyLineBeforeAccessModifier: true
+EmptyLineBeforeAccessModifier: Always # 新版要求枚举字符串（布尔 true 等价于 Always）
 EmptyLineBeforeRangeBasedForLoop: true
 ExperimentalAutoDetectBinPacking: false
 FixNamespaceComments: true
@@ -97,7 +97,7 @@ SpaceAfterRangeBasedForLoopColon: true
 SpaceAfterTemplateKeyword: true
 SpaceBeforeAssignmentOperators: true
 SpaceBeforeCaseColon: false
-SpaceBeforeCpp11BracedList: false
+SpaceBeforeCpp11BracedList: true # 重复键已合并，保留原生效值（后键 true）
 SpaceBeforeCtorInitializerComma: false
 SpaceBeforeInheritanceColon: false
 SpaceBeforeParens: ControlStatements
@@ -114,10 +114,8 @@ SpaceBeforeParensOptions:
 SpaceBeforeRangeBasedForLoopColon: true
 SpaceBeforeSquareBrackets: false
 SpaceBeforeTernaryColon: true
-SpaceBeforeCpp11BracedList: true
 SpaceInEmptyBlock: false
 SpacesBeforeTrailingComments: 1
-SpaceBeforeRangeBasedForLoopColon: true
 Standard: Auto
 StatementAttributeLikeMacros:
   - Q_EMIT

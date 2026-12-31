@@ -27,6 +27,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -55,7 +56,13 @@ public:
    * **********************************************************************
    * @remarks
    ************************************************************************/
-  EmailService() = default;
+  EmailService();
+
+  /************************************************************************
+   * @brief   析构时自动登出并释放 SMTP/IMAP 客户端与连接
+   * **********************************************************************
+   ************************************************************************/
+  ~EmailService();
 
   /************************************************************************
    * @brief   设置邮件账户信息
@@ -193,9 +200,9 @@ private:
   std::string password_;
   bool useSsl_ = true;
 
-  // SMTP / IMAP 客户端实例（login 后有效）
-  class SmtpClient *smtp_ = nullptr;
-  class ImapClient *imap_ = nullptr;
+  // SMTP / IMAP 客户端实例（login 后有效，RAII 自动释放）
+  std::unique_ptr<class SmtpClient> smtp_;
+  std::unique_ptr<class ImapClient> imap_;
 
   std::string error_;
 };

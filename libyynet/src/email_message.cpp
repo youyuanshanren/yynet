@@ -5,8 +5,8 @@
  * @brief   MIME 邮件消息构建器实现
  * @file    email_message.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
- * @version 0.0.1
- * @date    2026-12-10
+ * @version 1.2.0
+ * @date    2026-12-31
  * **********************************************************************
  * @remarks
  ************************************************************************/
@@ -14,15 +14,73 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <random>
 #include <sstream>
 
 namespace yynet {
 
 namespace {
 
-// RFC 2045 编码头字段（显示名含非 ASCII 时用 encoded-word）
-std::string encodeHeader(const std::string &value) {
-  // 纯 ASCII 直接返回
+// 清理头部字段值中的 CR/LF/NUL，防止邮件头注入（RFC 5322）
+std::string sanitizeHeaderValue(const std::string &value) {
+  std::string out;
+  out.reserve(value.size());
+  for (char c : value) {
+    if (c == '\r' || c == '\n' || c == '\0') {
+      if (!out.empty() && out.back() != ' ') {
+        out.push_back(' ');
+      }
+      continue;
+    }
+    out.push_back(c);
+  }
+  // 去掉首尾空白
+  size_t b = 0, e = out.size();
+  while (b < e && out[b] == ' ')
+    ++b;
+  while (e > b && out[e - 1] == ' ')
+    --e;
+  return out.substr(b, e - b);
+}
+
+// 清理地址中的危险字符（尖括号保留由外层拼接）
+std::string sanitizeEmailAddr(const std::string &addr) {
+  std::string out = sanitizeHeaderValue(addr);
+  std::string clean;
+  for (char c : out) {
+    if (c != '<' && c != '>' && c != ',') {
+      clean.push_back(c);
+    }
+  }
+  return clean;
+}
+
+std::string base64Encode(const uint8_t *data, size_t len) {
+  static const char tbl[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((len + 2) / 3 * 4);
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t val = static_cast<uint32_t>(data[i]) << 16;
+    if (i + 1 < len) {
+      val |= static_cast<uint32_t>(data[i + 1]) << 8;
+    }
+    if (i + 2 < len) {
+      val |= static_cast<uint32_t>(data[i + 2]);
+    }
+    out.push_back(tbl[(val >> 18) & 0x3F]);
+    out.push_back(tbl[(val >> 12) & 0x3F]);
+    out.push_back(i + 1 < len ? tbl[(val >> 6) & 0x3F] : '=');
+    out.push_back(i + 2 < len ? tbl[val & 0x3F] : '=');
+  }
+  return out;
+}
+
+// RFC 2047 encoded-word 编码：按 UTF-8 字符边界分片，保证每片 <=75 字符
+std::string encodeHeader(const std::string &rawValue) {
+  std::string value = sanitizeHeaderValue(rawValue);
   bool allAscii = true;
   for (unsigned char c : value) {
     if (c > 127) {
@@ -33,60 +91,133 @@ std::string encodeHeader(const std::string &value) {
   if (allAscii) {
     return value;
   }
-  // 含非 ASCII：用 UTF-8 Base64 编码为 encoded-word
-  // =?UTF-8?B?<base64>?=
-  // 简化实现：直接用 UTF-8 字节做 Base64
-  static const char tbl[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string b64;
-  int val = 0, valb = -6;
-  for (unsigned char c : value) {
-    val = (val << 8) + c;
-    valb += 8;
-    while (valb >= 0) {
-      b64.push_back(tbl[(val >> valb) & 0x3F]);
-      valb -= 6;
+
+  std::string result;
+  const size_t kChunkBytes =
+      36; // base64 后 48 字符，连同 =?UTF-8?B??= 共 60 < 75
+  size_t pos = 0;
+  while (pos < value.size()) {
+    size_t end = std::min(value.size(), pos + kChunkBytes);
+    // 避免在多字节 UTF-8 字符中间截断：end 指向非续字节才安全
+    while (end < value.size() && end > pos &&
+           (static_cast<unsigned char>(value[end]) & 0xC0) == 0x80) {
+      --end;
     }
+    if (end == pos) {
+      end = std::min(value.size(), pos + kChunkBytes);
+    }
+    std::string b64 = base64Encode(
+        reinterpret_cast<const uint8_t *>(value.data() + pos), end - pos);
+    if (!result.empty()) {
+      result += " ";
+    }
+    result += "=?UTF-8?B?" + b64 + "?=";
+    pos = end;
   }
-  if (valb > -6) {
-    b64.push_back(tbl[((val << 8) >> (valb + 8)) & 0x3F]);
-  }
-  while (b64.size() % 4) {
-    b64.push_back('=');
-  }
-  return "=?UTF-8?B?" + b64 + "?=";
+  return result;
 }
 
-// RFC 2045 编码正文（Quoted-Printable 简化版：仅对非 ASCII 做 =XX 编码）
+// RFC 2045 Quoted-Printable 编码（76 列软换行、行尾空格编码、CRLF 规范化）
 std::string encodeQuotedPrintable(const std::string &text) {
+  // 先规范化换行为 CRLF
+  std::string norm;
+  norm.reserve(text.size() + 16);
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r') {
+      if (i + 1 < text.size() && text[i + 1] == '\n')
+        ++i;
+      norm += "\r\n";
+    } else if (text[i] == '\n') {
+      norm += "\r\n";
+    } else {
+      norm.push_back(text[i]);
+    }
+  }
+
   std::string out;
-  out.reserve(text.size());
-  for (unsigned char c : text) {
-    if (c == '\r' || c == '\n') {
-      out.push_back(static_cast<char>(c));
-    } else if (c < 32 || c > 126 || c == '=') {
+  out.reserve(norm.size() * 2);
+  size_t col = 0;
+  size_t lineStart = 0;
+  auto emitToken = [&](const std::string &tok) {
+    if (col + tok.size() > 75) {
+      out += "=\r\n";
+      col = 0;
+    }
+    out += tok;
+    col += tok.size();
+  };
+
+  for (size_t i = 0; i < norm.size(); ++i) {
+    if (norm[i] == '\r' && i + 1 < norm.size() && norm[i + 1] == '\n') {
+      out += "\r\n";
+      col = 0;
+      ++i;
+      lineStart = i + 1;
+      continue;
+    }
+    unsigned char c = static_cast<unsigned char>(norm[i]);
+    bool isLastOfLine = (i + 1 >= norm.size() || norm[i + 1] == '\r');
+    (void)lineStart;
+
+    if (c == 32 || c == 9) {
+      if (isLastOfLine) {
+        char buf[4];
+        std::snprintf(buf, sizeof(buf), "=%02X", c);
+        emitToken(buf);
+      } else {
+        emitToken(std::string(1, static_cast<char>(c)));
+      }
+    } else if (c < 33 || c > 126 || c == '=') {
       char buf[4];
       std::snprintf(buf, sizeof(buf), "=%02X", c);
-      out += buf;
+      emitToken(buf);
     } else {
-      out.push_back(static_cast<char>(c));
+      emitToken(std::string(1, static_cast<char>(c)));
     }
   }
   return out;
 }
 
-// 生成 boundary 字符串
+// 生成随机不可预测 boundary（使用 random_device，多线程独立实例）
 std::string generateBoundary() {
+  thread_local std::random_device rd;
   static constexpr char hex[] = "0123456789ABCDEF";
-  std::string s;
-  s.reserve(40);
+  std::string s = "=_yynet_boundary_";
   for (int i = 0; i < 32; ++i) {
-    s.push_back(hex[static_cast<unsigned>(std::rand()) % 16]);
+    s.push_back(hex[rd() % 16]);
   }
   return s;
 }
 
-// 生成 MIME 多部分头部
+std::string formatDateHeader() {
+  std::time_t now = std::time(nullptr);
+  std::tm tmLocal;
+#if defined(_WIN32)
+  localtime_s(&tmLocal, &now);
+#else
+  localtime_r(&now, &tmLocal);
+#endif
+  char dateBuf[64];
+  std::strftime(dateBuf, sizeof(dateBuf), "%a, %d %b %Y %H:%M:%S", &tmLocal);
+
+  // 计算本地时区相对 UTC 的偏移
+  std::tm tmUtc;
+#if defined(_WIN32)
+  gmtime_s(&tmUtc, &now);
+#else
+  gmtime_r(&now, &tmUtc);
+#endif
+  time_t localEpoch = mktime(&tmLocal);
+  time_t utcAsLocal = mktime(&tmUtc);
+  long offsetSec = static_cast<long>(std::difftime(localEpoch, utcAsLocal));
+  char sign = offsetSec >= 0 ? '+' : '-';
+  long absMin = (offsetSec >= 0 ? offsetSec : -offsetSec) / 60 % (24 * 60);
+  char tzBuf[24];
+  std::snprintf(tzBuf, sizeof(tzBuf), " %c%02d%02d", sign,
+                static_cast<int>(absMin / 60), static_cast<int>(absMin % 60));
+  return std::string(dateBuf) + tzBuf;
+}
+
 std::string multipartHeader(const std::string &boundary,
                             const std::string &subType) {
   std::ostringstream os;
@@ -95,9 +226,29 @@ std::string multipartHeader(const std::string &boundary,
   return os.str();
 }
 
-// 生成 MIME 头部行
 std::string headerLine(const std::string &name, const std::string &value) {
   return name + ": " + value + "\r\n";
+}
+
+std::string encodeBase64WithCrlf(const std::vector<uint8_t> &data) {
+  std::string b64 = base64Encode(data.data(), data.size());
+  std::ostringstream os;
+  for (size_t j = 0; j < b64.size(); j += 76) {
+    os << b64.substr(j, 76) << "\r\n";
+  }
+  return os.str();
+}
+
+// 清理附件文件名/Content-Type 中的引号与特殊分隔符
+std::string sanitizeParam(const std::string &s) {
+  std::string v = sanitizeHeaderValue(s);
+  std::string out;
+  for (char c : v) {
+    if (c != '"' && c != ';' && c != '\r' && c != '\n') {
+      out.push_back(c);
+    }
+  }
+  return out;
 }
 
 } // namespace
@@ -124,7 +275,7 @@ void EmailMessage::setTextBody(const std::string &body) {
 
 void EmailMessage::setHtmlBody(const std::string &body) {
   htmlBody_ = body;
-  // 保留 textBody_ 用于 multipart/alternative
+  // 保留 textBody_ 用于 multipart/alternative（若先前设置过 textBody）
 }
 
 void EmailMessage::addAttachment(const std::string &filename,
@@ -140,56 +291,51 @@ void EmailMessage::addAttachment(const std::string &filename,
 std::string EmailMessage::encode() const {
   std::ostringstream os;
 
-  // ---- 头部 ----
-  // From
-  if (senderName_.empty()) {
-    os << headerLine("From", "<" + senderEmail_ + ">");
+  std::string fromEmail = sanitizeEmailAddr(senderEmail_);
+  std::string fromName = sanitizeHeaderValue(senderName_);
+  if (fromName.empty()) {
+    os << headerLine("From", "<" + fromEmail + ">");
   } else {
-    os << headerLine("From",
-                     encodeHeader(senderName_) + " <" + senderEmail_ + ">");
+    os << headerLine("From", encodeHeader(fromName) + " <" + fromEmail + ">");
   }
 
-  // To
   std::string toStr;
   for (auto &r : recipients_) {
+    std::string addr = sanitizeEmailAddr(r.first);
+    std::string name = sanitizeHeaderValue(r.second);
+    std::string item = name.empty() ? "<" + addr + ">"
+                                    : (encodeHeader(name) + " <" + addr + ">");
     if (!toStr.empty()) {
       toStr += ", ";
     }
-    if (r.second.empty()) {
-      toStr += "<" + r.first + ">";
-    } else {
-      toStr += encodeHeader(r.second) + " <" + r.first + ">";
-    }
+    toStr += item;
   }
   os << headerLine("To", toStr);
 
-  // Subject
   os << headerLine("Subject", encodeHeader(subject_));
-
-  // MIME-Version
+  os << headerLine("Date", formatDateHeader());
+  thread_local std::mt19937_64 rng(std::random_device{}());
+  std::ostringstream mid;
+  mid << std::hex << rng() << "@yynet.local";
+  os << headerLine("Message-ID", "<" + mid.str() + ">");
   os << headerLine("MIME-Version", "1.0");
 
-  // ---- 正文 ----
   bool hasAttachments = !attachments_.empty();
   bool hasHtml = !htmlBody_.empty();
   bool hasText = !textBody_.empty();
 
-  if (!hasAttachments) {
-    // 无附件：简单正文
+  auto writeBodyPart = [&]() {
     if (hasHtml && !hasText) {
-      // 仅 HTML
       os << headerLine("Content-Type", "text/html; charset=UTF-8");
       os << headerLine("Content-Transfer-Encoding", "quoted-printable");
       os << "\r\n";
       os << encodeQuotedPrintable(htmlBody_);
     } else if (hasText && !hasHtml) {
-      // 仅纯文本
       os << headerLine("Content-Type", "text/plain; charset=UTF-8");
       os << headerLine("Content-Transfer-Encoding", "quoted-printable");
       os << "\r\n";
       os << encodeQuotedPrintable(textBody_);
     } else if (hasText && hasHtml) {
-      // 纯文本 + HTML：multipart/alternative
       std::string bnd = generateBoundary();
       os << multipartHeader(bnd, "alternative");
       os << "\r\n";
@@ -205,19 +351,23 @@ std::string EmailMessage::encode() const {
       os << encodeQuotedPrintable(htmlBody_) << "\r\n";
       os << "--" << bnd << "--\r\n";
     } else {
+      os << headerLine("Content-Type", "text/plain; charset=UTF-8");
+      os << headerLine("Content-Transfer-Encoding", "quoted-printable");
       os << "\r\n";
     }
+  };
+
+  if (!hasAttachments) {
+    writeBodyPart();
   } else {
-    // 有附件：multipart/mixed
-    // 正文部分（multipart/alternative 或简单正文）
     std::string mixedBnd = generateBoundary();
     os << multipartHeader(mixedBnd, "mixed");
     os << "\r\n";
 
-    // 正文子部分
-    std::string altBnd = generateBoundary();
+    // 正文子部分（multipart/alternative 不能直接嵌套在 mixed 下作为唯一头而不带
+    // Content-Type， 使用封装好的带 Content-Type 头子部分）
     if (hasText && hasHtml) {
-      // 正文用 multipart/alternative
+      std::string altBnd = generateBoundary();
       os << "--" << mixedBnd << "\r\n";
       os << multipartHeader(altBnd, "alternative");
       os << "\r\n";
@@ -232,62 +382,28 @@ std::string EmailMessage::encode() const {
       os << "\r\n";
       os << encodeQuotedPrintable(htmlBody_) << "\r\n";
       os << "--" << altBnd << "--\r\n";
-    } else if (hasHtml) {
-      os << "--" << mixedBnd << "\r\n";
-      os << headerLine("Content-Type", "text/html; charset=UTF-8");
-      os << headerLine("Content-Transfer-Encoding", "quoted-printable");
-      os << "\r\n";
-      os << encodeQuotedPrintable(htmlBody_) << "\r\n";
     } else {
       os << "--" << mixedBnd << "\r\n";
-      os << headerLine("Content-Type", "text/plain; charset=UTF-8");
-      os << headerLine("Content-Transfer-Encoding", "quoted-printable");
-      os << "\r\n";
-      os << encodeQuotedPrintable(textBody_) << "\r\n";
+      writeBodyPart();
+      if (hasHtml || hasText) {
+        os << "\r\n";
+      }
     }
 
-    // 附件子部分
     for (auto &att : attachments_) {
+      std::string fname = sanitizeParam(att.filename);
+      std::string mtype = sanitizeParam(att.mimeType);
+      if (fname.empty())
+        fname = "attachment.bin";
+      if (mtype.empty())
+        mtype = "application/octet-stream";
       os << "--" << mixedBnd << "\r\n";
-      os << headerLine("Content-Type",
-                       att.mimeType + "; name=\"" + att.filename + "\"");
+      os << headerLine("Content-Type", mtype + "; name=\"" + fname + "\"");
       os << headerLine("Content-Transfer-Encoding", "base64");
       os << headerLine("Content-Disposition",
-                       "attachment; filename=\"" + att.filename + "\"");
+                       "attachment; filename=\"" + fname + "\"");
       os << "\r\n";
-
-      // Base64 编码附件数据
-      static const char b64tbl[] =
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-      std::string b64data;
-      b64data.reserve((att.data.size() + 2) / 3 * 4);
-      size_t i = 0;
-      while (i + 2 < att.data.size()) {
-        uint32_t val = (static_cast<uint32_t>(att.data[i]) << 16) |
-                       (static_cast<uint32_t>(att.data[i + 1]) << 8) |
-                       static_cast<uint32_t>(att.data[i + 2]);
-        b64data.push_back(b64tbl[(val >> 18) & 0x3F]);
-        b64data.push_back(b64tbl[(val >> 12) & 0x3F]);
-        b64data.push_back(b64tbl[(val >> 6) & 0x3F]);
-        b64data.push_back(b64tbl[val & 0x3F]);
-        i += 3;
-      }
-      if (i < att.data.size()) {
-        uint32_t val = static_cast<uint32_t>(att.data[i]) << 16;
-        if (i + 1 < att.data.size()) {
-          val |= static_cast<uint32_t>(att.data[i + 1]) << 8;
-        }
-        b64data.push_back(b64tbl[(val >> 18) & 0x3F]);
-        b64data.push_back(b64tbl[(val >> 12) & 0x3F]);
-        b64data.push_back(i + 1 < att.data.size() ? b64tbl[(val >> 6) & 0x3F]
-                                                  : '=');
-        b64data.push_back('=');
-      }
-
-      // 76 字符换行
-      for (size_t j = 0; j < b64data.size(); j += 76) {
-        os << b64data.substr(j, 76) << "\r\n";
-      }
+      os << encodeBase64WithCrlf(att.data);
     }
 
     os << "--" << mixedBnd << "--\r\n";

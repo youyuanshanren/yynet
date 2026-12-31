@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -134,6 +135,18 @@ public:
    ************************************************************************/
   static std::string firstGlobalIpv4();
 
+  /************************************************************************
+   * @brief   由网掩码字节计算前缀长度（纯函数，便于单元测试）
+   * @param   bytes 网掩码的网络字节序字节（IPv4 为 4 字节，IPv6 为 16 字节）
+   * @param   len 字节数
+   * @return  前导连续 1 位的个数；bytes 为空返回 0
+   * **********************************************************************
+   * @remarks
+   * 从高位开始统计连续 1 位，遇到第一个 0 位即停止（按 CIDR 连续掩码
+   * 语义），兼容 IPv4 与 IPv6 网掩码。
+   ************************************************************************/
+  static uint8_t netmaskToPrefixLen(const uint8_t *bytes, size_t len);
+
   // ---- 平台相关 ----
 #if defined(_WIN32)
 #else
@@ -144,8 +157,9 @@ public:
    * @return  true 表示枚举成功，false 表示失败
    * **********************************************************************
    * @remarks
-   * 使用 RTM_GETADDR / RTM_GETLINK 查询，Linux 上最权威
-   * QNX、Android 与 Linux 通用。
+   * 使用 RTM_GETADDR / RTM_GETLINK 查询，仅 Linux 有真正的 netlink 后端；
+   * 其它非 Windows 平台（QNX、macOS 等）为 stub，恒返回 false，
+   * 请改用 listFromGetifaddrs() 或 list()。
    ************************************************************************/
   static bool listFromNetlink(std::vector<Iface> &out);
 #endif

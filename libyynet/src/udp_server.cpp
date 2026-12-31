@@ -40,11 +40,21 @@ bool UdpServer::bind(const SocketAddress &local) {
     return false;
   }
   local_ = local;
+  // 绑定端口 0 时，通过 getsockname 取内核实际分配的端口（3.12）
+  if (local.port() == 0) {
+    sockaddr_storage ss{};
+    socklen_t ssLen = sizeof(ss);
+    if (::getsockname(sock_.fd(), reinterpret_cast<sockaddr *>(&ss), &ssLen) ==
+        0) {
+      local_ = SocketAddress(reinterpret_cast<sockaddr *>(&ss), ssLen);
+    }
+  }
 
   PollHandler h;
   h.fd = sock_.fd();
   h.events = PollEvent::kRead;
-  h.onRead = [this]() { this->handleRead(); };
+  std::weak_ptr<int> alive = alive_;
+  h.onRead = [this, alive]() { handleReadEntry(alive); };
   loop_->addHandler(h);
   running_ = true;
   return true;
@@ -65,22 +75,38 @@ void UdpServer::stop() {
   sock_.close();
 }
 
-void UdpServer::handleRead() {
+void UdpServer::handleReadEntry(const std::weak_ptr<int> &alive) {
+  // 回调入口判存活：removeHandler 异步生效前回调仍可能被派发（3.8）
+  if (alive.expired()) {
+    return;
+  }
+  handleRead(alive);
+}
+
+void UdpServer::handleRead(const std::weak_ptr<int> &alive) {
   char buf[65536];
   while (true) {
+    // 循环内判存活与运行状态：回调里 stop()/析构后立即退出（3.7/3.8）
+    if (alive.expired() || !running_) {
+      return;
+    }
     sockaddr_storage from{};
     socklen_t fromLen = sizeof(from);
     ssize_t n = ::recvfrom(sock_.fd(), buf, sizeof(buf), 0,
                            reinterpret_cast<sockaddr *>(&from), &fromLen);
     if (n < 0) {
-      if (Socket::isWouldBlock(Socket::lastError())) {
+      int err = Socket::lastError();
+      if (Socket::isInterrupted(err)) {
+        continue; // EINTR 重试
+      }
+      if (Socket::isWouldBlock(err)) {
         break;
       }
-      continue;
+      // 非 wouldblock 错误（含回调里 stop() 后的 EBADF）：退出循环，
+      // 等待下一次可读事件，避免 100% CPU 死循环（3.7）
+      break;
     }
-    if (n == 0) {
-      continue;
-    }
+    // n == 0 是合法的 0 字节数据报，照常回调（3.12）
 
     SocketAddress peer(reinterpret_cast<sockaddr *>(&from), fromLen);
     if (recvCb_) {
@@ -92,7 +118,8 @@ void UdpServer::handleRead() {
 bool UdpServer::sendTo(const void *data, size_t len,
                        const SocketAddress &peer) {
   ssize_t n = ::sendto(sock_.fd(), reinterpret_cast<const char *>(data),
-                       static_cast<int>(len), 0, peer.addr(), peer.addrLen());
+                       static_cast<int>(len), Socket::defaultSendFlags(),
+                       peer.addr(), peer.addrLen());
   return n == static_cast<ssize_t>(len);
 }
 

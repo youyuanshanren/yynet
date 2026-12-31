@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "yynet/compat.h"
@@ -71,7 +72,9 @@ public:
    * @return  true 表示监听成功，false 表示失败
    * **********************************************************************
    * @remarks
-   * 路径已存在时会先 unlink。
+   *          不会预先 unlink 已存在的路径：路径已被占用时 bind 直接失败
+   *          （避免误删别的进程正在使用的 socket 文件，3.11）。
+   *          bind 成功创建的 socket 文件由本对象负责在 close 时清理。
    ************************************************************************/
   bool listen(const std::string &path, int backlog = 128);
 
@@ -195,6 +198,13 @@ private:
   std::string peerPath_; // client peer path
   bool listening_{false};
   bool connected_{false};
+  // 仅当监听路径由本进程 bind 成功创建时为 true：
+  // close 时只清理自己创建的 socket 文件，不误删别人的（3.11）
+  bool ownPath_{false};
+  // bind 成功时记录文件 stat（dev/ino），close 时比对后再 unlink，
+  // 防止路径已被他人重建时误删新文件
+  uint64_t pathDev_{0};
+  uint64_t pathIno_{0};
 };
 
 } // namespace yynet

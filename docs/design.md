@@ -22,8 +22,9 @@ WsServer  + EventLoop              => WebSocket 聊天 demo
 
 支持 **Linux / Android (arm64) / QNX (aarch64) / Windows (x64)** 四端。
 事件循环按平台自动选择：Linux / Android 用 epoll，Windows 用 `WSAPoll`，QNX 用 `poll(2)`，
-并保留 select 兜底实现；额外覆盖多网卡（IfaceInfo + NetUtil）、
-Ping（ICMP）、SNTP（网络时间）两个常用能力。
+并保留 select 兜底实现；额外覆盖多网卡（IfaceInfo + NetUtil）、Ping（ICMP）、SNTP（网络时间）、
+网络可达性监控（NetworkInformation）、邮件收发（SMTP / IMAP / EmailMessage / EmailService）、
+SSH（libssh2）以及统一日志、版本信息等常用能力。
 
 跨平台差异统一收敛到 `libyynet/include/yynet/compat.h`（系统头文件、`socklen_t` / `ssize_t`、
 紧凑对齐宏、特性宏）与各模块的 `#if defined(_WIN32)` 分支，业务代码不感知平台差异。
@@ -64,15 +65,22 @@ yynet/
 │   │   ├── iface_info.h          # 网卡枚举 / 状态（Iface / Route）
 │   │   ├── net_util.h            # 默认路由 / 多网卡 bind / DNS
 │   │   ├── ping.h                # ICMP Ping（Raw / Dgram / 子进程）
-│   │   └── sntp.h                # RFC 4330 SNTP 客户端
+│   │   ├── sntp.h                # RFC 4330 SNTP 客户端
+│   │   ├── ssh.h                 # SSH2 客户端（libssh2，无 libssh2 时自动 stub）
+│   │   ├── smtp_client.h         # SMTP 客户端（SSL / STARTTLS / 明文）
+│   │   ├── imap_client.h         # IMAP 客户端（SSL、SEARCH、ENVELOPE、RFC822）
+│   │   ├── email_message.h       # MIME 邮件消息构建
+│   │   ├── email_service.h       # 邮件一步封装（EmailService）
+│   │   ├── network_information.h # 网络可达性监控
+│   │   ├── log.h                 # 统一日志（级别 + sink）
+│   │   └── version.h             # 版本与构建信息
 │   ├── src/                      # 实现
 │   └── platform/qnx/             # QNX 兼容修复头（qnx_gpp_fix.h 等）
 ├── demo/                         # 示例程序（BUILD_DEMO=ON）
 ├── catch_test/                   # 单元测试（Catch2，BUILD_TESTS=ON）
-│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件
-│   └── test_yynet.cpp            # 逐类功能验证（Linux / Android 通用）
-├── third_party/                  # 第三方单头库
-│   └── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件并注册 ctest
+│   ├── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+│   └── test_*.cpp                # 按模块拆分的测试（每个模块一个可执行文件）
 ├── tools/                        # 辅助脚本（与 yytools 一致）
 │   ├── format_all.py             # 批量 clang-format + cmake-format
 │   ├── search_chinese_literal.py # 中文注释扫描
@@ -83,7 +91,8 @@ yynet/
 │   └── pkg/                      # 集成包模板（CMakeLists / README / Config）
 ├── docs/
 │   ├── design.md                 # 本文件（架构设计）
-│   └── 使用说明.md               # 各模块 API 与用法
+│   ├── 使用说明.md               # 各模块 API 与用法
+│   └── known_issues.md           # 已知缺陷清单与安全注意事项
 └── README.md                     # 项目总览
 ```
 
@@ -141,7 +150,7 @@ yynet/
 |---|---|---|
 | Socket 封装 | [socket.h](libyynet/include/yynet/socket.h) | fd 的 RAII 拥有者 + 通用 socket 选项（NonBlocking/NoDelay/KeepAlive/ReusePort/收发缓冲/errorString） |
 | 事件循环 | [event_loop.h](libyynet/include/yynet/event_loop.h)、[epoll_loop.h](libyynet/include/yynet/epoll_loop.h)、[poll_loop.h](libyynet/include/yynet/poll_loop.h)、[select_loop.h](libyynet/include/yynet/select_loop.h) | 单线程事件驱动核心，三种实现接口一致 |
-| TCP 三件套 | [tcp_connection.h](libyynet/include/yynet/tcp_connection.h)、[tcp_client.h](libyynet/include/yynet/tcp_client.h)、[tcp_server.h](libyynet/include/yynet/tcp_server.h) | 单连接读写、主动 connect 客户端、被动 accept 服务端 |
+| TCP 三件套 | [tcp_connection.h](libyynet/include/yynet/tcp_connection.h)、[tcp_client.h](libyynet/include/yynet/tcp_client.h)、[tcp_server.h](libyynet/include/yynet/tcp_server.h) | 单连接读写、主动 connect 客户端、被动 accept 服务端；客户端支持域名连接（非字面量 IP 自动解析）、建连超时（`setConnectTimeout`，默认 5000ms）与断线自动重连，连接支持输入/输出高水位背压（`setInputHighWaterMark` / `setOutputHighWaterMark`） |
 | UDP | [udp_server.h](libyynet/include/yynet/udp_server.h)、[udp_client.h](libyynet/include/yynet/udp_client.h) | UDP 服务端 / 客户端（connect 模式与 sendTo 非连接模式） |
 | 组播 / 广播 | [udp_multicast.h](libyynet/include/yynet/udp_multicast.h)、[udp_broadcast.h](libyynet/include/yynet/udp_broadcast.h) | IP 组播 join/leave、UDP 广播 |
 | 域套接字 | [unix_socket.h](libyynet/include/yynet/unix_socket.h) | SOCK_STREAM / SOCK_DGRAM 的 Unix Domain Socket |
@@ -153,14 +162,19 @@ yynet/
 | 网卡枚举 | [iface_info.h](libyynet/include/yynet/iface_info.h) | `IfaceInfo` 枚举网卡名/索引/地址/状态、路由表 `Route`；支持 POSIX `getifaddrs` 与 Linux netlink 两种后端 |
 | 多网卡辅助 | [net_util.h](libyynet/include/yynet/net_util.h) | 默认路由/出口 IP、按网卡 connect、bind 到指定网卡、DNS 解析 |
 | 心跳 | [heartbeat.h](libyynet/include/yynet/heartbeat.h) | 独立线程做超时检测，收到心跳包时 `reset()` |
-| WebSocket | [websocket.h](libyynet/include/yynet/websocket.h) | RFC 6455 基础实现：`WsServer` / `WsClient` / `WsConnection` |
+| WebSocket | [websocket.h](libyynet/include/yynet/websocket.h) | RFC 6455 基础实现：`WsServer` / `WsClient` / `WsConnection`；客户端帧按 RFC 6455 §5.1 掩码，客户端校验 `Sec-WebSocket-Accept`，服务端校验 Upgrade/Connection/Key/Version 握手 |
+| 网络状态 | [network_information.h](libyynet/include/yynet/network_information.h) | `NetworkInformation` 周期探测网络可达性（Unknown / Disconnected / Local / Site / Online），支持自定义探测目标与超时、状态变化回调；内部 Impl 用 `shared_ptr` 保证回调内 `stop()`/析构安全 |
 
 ### 4.4 特殊能力
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
 | ICMP Ping | [ping.h](libyynet/include/yynet/ping.h) | Ping 类，支持 Raw / Dgram / 子进程三种模式，自动探测能力并 fallback；Windows 走系统 `IcmpSendEcho` |
-| SNTP | [sntp.h](libyynet/include/yynet/sntp.h) | RFC 4330 网络时间客户端，支持多服务器与可调超时 |
+| SNTP | [sntp.h](libyynet/include/yynet/sntp.h) | RFC 4330 网络时间客户端，支持多服务器、`queryAt`（指定服务器与端口）、同步/异步查询与可调超时 |
+| SSH | [ssh.h](libyynet/include/yynet/ssh.h) | `SshClient`（libssh2）：密码 / 公钥认证、exec / execAsync；默认拒绝未校验的主机密钥，可用 `setAcceptUnknownHostKey` / `setKnownHostsFile` / `setHostKeyCallback` 校验；无 libssh2 的平台自动编译 stub，接口立即返回失败 |
+| 邮件 | [email_message.h](libyynet/include/yynet/email_message.h)、[smtp_client.h](libyynet/include/yynet/smtp_client.h)、[imap_client.h](libyynet/include/yynet/imap_client.h)、[email_service.h](libyynet/include/yynet/email_service.h) | MIME 消息构建（multipart/alternative、附件、中文头 encoded-word）、SMTP 发送（隐式 SSL / STARTTLS / 明文，AUTH LOGIN/PLAIN，证书链 + SNI + 主机名校验）、IMAP 读取（SEARCH / ENVELOPE 摘要 / RFC822 原文）、`EmailService` 一步封装；需 OpenSSL（`YYNET_HAVE_OPENSSL`），无 OpenSSL 时 `useSsl=true` 显式报错 |
+| 日志 | [log.h](libyynet/include/yynet/log.h) | 统一日志：`LogLevel` 九级过滤（原子级别变量）、`setLogSink` 结构化输出回调（锁外调用，回调内可再打日志）、`YYNET_LOG_*` 宏 |
+| 版本 | [version.h](libyynet/include/yynet/version.h) | 版本号 / git 短码 / 编译时间 / `buildString` 版本横幅，均由 CMake 构建信息生成 |
 
 ### 4.5 事件循环设计
 
@@ -177,8 +191,12 @@ class YYNET_API SelectLoop : public EventLoopBase { /* POSIX select 兜底实现
 
 - `EventLoop` 是平台别名：Linux / Android 为 `EpollLoop`，Windows / QNX 为 `PollLoop`，
   业务通常直接 `#include "yynet/epoll_loop.h"` 拿 `EventLoop`。
-- 定时器 `addTimer / cancelTimer` 已提升到 `EventLoopBase` 基类，`EpollLoop` 与 `PollLoop`
-  均实现；`SelectLoop` 不支持（返回 0 / false）。
+- 定时器 `addTimer / cancelTimer` 已提升到 `EventLoopBase` 基类，三种实现（含 `SelectLoop`）
+  均支持；`cancelTimer` 真正从容器移除，定时器回调内可安全增删定时器。
+- 支持 `queueInLoop` / `runInLoop` 通用任务投递：外部线程可把任务安全调度到 loop 线程执行。
+- `run` / `stop` 状态管理收敛在基类：`stop()` 可在 `run()` 之前或任意线程调用（请求会被记录，
+  下次 `run()` 立即返回）；未显式 `init()` 时 `addHandler` / `addTimer` / `wakeup` 等会惰性
+  初始化唤醒通道，「不 init 直接 run」也是安全的；用户回调抛出的异常会被捕获并记录，循环不退出。
 - `PollHandler` 描述一个被监听 fd 的事件配置：`fd`、`onRead/onWrite/onClose/onError` 回调、
   关注的 `events`（EPOLLIN / EPOLLOUT / EPOLLRDHUP）。
 - 支持 `addHandler` / `updateHandler` / `removeHandler` / `run` / `stop` / `addTimer` / `cancelTimer`，
@@ -217,6 +235,8 @@ l->run();   // 阻塞直到 loop->stop()
   - `bindSocketToIface(sock, ifIndex)` / `(sock, ifaceName)`：直接对 socket 做
     `SO_BINDTOIFINDEX`（Linux 3.2+）/ `SO_BINDTODEVICE` 绑定网卡。
   - `connectViaIface(sock, peer, ifIndex)`：绑定网卡后再 connect，得到指定网卡上的连接。
+  - `configureDnsCache(ttlMs, maxEntries)` / `dnsCacheStats()`：`resolve` / `resolveFirst`
+    背后带 TTL 与 LRU 容量上限的解析缓存（`ttlMs <= 0` 禁用），统计命中 / 未命中 / 过期 / 逐出。
 
 典型用法：
 
@@ -243,12 +263,12 @@ yynet::NetUtil::bindSocketToIface(sock, ifc.index);
 
 ```cmake
 cmake_minimum_required(VERSION 3.14)
-project(yynet VERSION 1.0.0 LANGUAGES CXX)
+project(yynet VERSION 1.2.0 LANGUAGES CXX)
 
 # 构建开关（默认全 OFF，与 yytools 一致）
 option(YYNET_BUILD_SHARED "Build shared library" OFF)
 option(BUILD_DEMO     "Build demo executables" OFF)
-option(BUILD_TESTS    "Build self-test and register ctest" OFF)
+option(BUILD_TESTS    "Build catch_test tests and register ctest" OFF)
 option(YYNET_USE_SELECT "Force select fallback event loop" OFF)
 ```
 
@@ -275,9 +295,9 @@ cmake -S . -B build-android-arm64 \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
     -DBUILD_DEMO=ON -DBUILD_TESTS=ON
 cmake --build build-android-arm64 -j$(nproc)
-# 跑自测：把可执行文件 push 到设备后执行
-adb push build-android-arm64/tests/yynet_selftest /data/local/tmp/
-adb shell "chmod +x /data/local/tmp/yynet_selftest && /data/local/tmp/yynet_selftest"
+# 跑自测：测试按模块拆分，把可执行文件 push 到设备后逐个执行
+adb push build-android-arm64/bin/catch_test /data/local/tmp/
+adb shell "cd /data/local/tmp/catch_test && for t in test_*; do chmod +x \$t && ./\$t || echo FAILED: \$t; done"
 ```
 
 ### 6.3 QNX aarch64
@@ -322,7 +342,7 @@ cmake --install build --prefix /usr/local   # 头文件 + 库 + cmake 配置
 
 ```cmake
 find_package(yynet REQUIRED)
-target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由 YYNET_USE_SHARED 决定
+target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由构建时 YYNET_BUILD_SHARED 决定
 ```
 
 安装产物：
@@ -333,8 +353,14 @@ target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由 YYNET_USE_S
 <prefix>/lib/cmake/yynet/{yynetConfig.cmake, yynetConfigVersion.cmake, yynetTargets.cmake}
 ```
 
-`yynetConfig.cmake` 提供 `yynet::yynet`（默认静态）、`yynet::yynet_static`、
-`yynet::yynet_shared` 等目标，并附带 `Threads::Threads`（Linux）或 `socket`（QNX）等运行时库。
+`yynetConfig.cmake` 只导出单一目标 `yynet::yynet`（静态或动态库由构建时的
+`YYNET_BUILD_SHARED` 决定），并按构建时的实际依赖条件化 `find_dependency`
+（Threads 必需；OpenSSL / ZLIB / libssh2 仅在启用时探测，libssh2 在消费机就地
+重建 `yynet::libssh2` imported target）。
+
+> `yynet::yynet_static` / `yynet::yynet_shared` / `YYNET_USE_SHARED` 仅由预编译包
+> 模板 [scripts/pkg/yynetConfig.cmake](../scripts/pkg/yynetConfig.cmake) 提供，
+> 安装版配置不含这些目标。
 
 ### 7.2 源码子目录 / 预编译包
 
@@ -353,16 +379,24 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
 
 ## 8. 自测策略
 
-`tests/selftest.cpp` 逐个类做功能验证，Linux 与 Android 通用，作为回归保障：
+单元测试基于 Catch2，放在 `catch_test/`，按 API 模块拆成多个 TU：
+每个 `test_*.cpp` 生成一个独立可执行文件（输出在 `build/bin/catch_test/`），
+并通过 `add_test` 注册同名 ctest 用例，失败时能直接定位到模块。
 
-- 以 `testXxx` 函数逐个类覆盖：Buffer、SocketAddress、Socket、事件循环（epoll/poll/select）、
-  TCP 服务端/客户端/连接、UDP 服务端/客户端、组播、广播、UnixSocket、Heartbeat、WebSocket、
-  IfaceInfo、NetUtil、Ping（四种模式 + 连续 ping 回调）、SntpClient。
-- 通过命令行参数选择用例（如 `./yynet_selftest tcp udp ws`），默认跑全部。
+- 当前覆盖：Buffer、SocketAddress、Socket、事件循环（epoll / poll / select：跨线程
+  addHandler、定时器、updateHandler、queueInLoop/runInLoop）、TCP 服务端/客户端/连接
+  （含建连超时、域名连接、高水位）、UDP 服务端/客户端、组播、广播、UnixSocket、Heartbeat、
+  WebSocket（客户端帧掩码、Sec-WebSocket-Accept 校验、ping/pong、close）、IfaceInfo、NetUtil
+  （含 DNS 缓存）、Ping（四种模式 + 连续 ping 回调）、SntpClient、NetworkInformation、Log、
+  Version、SSH（stub + 可选环境变量端到端）、Email（SMTP/IMAP/EmailMessage/EmailService
+  本地假服务器离线协议测试，另含可选真实邮箱集成测试）。
+- Catch2 实现体只在 `catch_main.cpp` 一个 TU 展开，`catch.hpp` 经 `CatchPch` 预编译一次
+  供各测试目标复用（见 `catch_test/CMakeLists.txt` 注释）。
+- 通过 ctest 或直接运行单个可执行文件选择模块（如 `./build/bin/catch_test/test_tcp -s -r compact`）。
 - 退出码 `0` 表示全部 PASS；SKIP 表示环境不支持（如无外网依赖的 SNTP）。
-- 平台状态：Linux 全 PASS；Android 全 PASS（仅 SNTP 等环境受限项 SKIP）；QNX 交叉编译通过；
-  Windows x64（MSVC 2022 + Ninja）15/15 用例全部通过；Windows x86（MinGW i686 交叉，Win10
-  实机运行）15/15 测试 + 8/8 demo 全部通过。
+- 平台状态：Linux 全量 ctest 通过；Android 全部通过（仅 Raw ping、SNTP 等环境受限项 SKIP）；
+  QNX 交叉编译通过；Windows x64 / x86 实机验证通过。
+- 具体用例数随演进变化，以 `ctest` 实际输出为准。
 
 ---
 
@@ -411,8 +445,9 @@ find_package(yynet REQUIRED HINTS 3rd/yynet/cmake/yynet NO_CMAKE_FIND_ROOT_PATH)
 2. 传输原语：`socket.h`、`event_loop.h`（epoll）/ `poll_loop.h` / `select_loop.h`
 3. 网络应用：`tcp_connection.h` / `tcp_client.h` / `tcp_server.h`、`udp_server.h` / `udp_client.h`
 4. 特殊传输：`udp_multicast.h` / `udp_broadcast.h` / `unix_socket.h` / `heartbeat.h` / `websocket.h`
-5. 增强能力：`iface_info.h` / `net_util.h` / `ping.h` / `sntp.h`
-6. 示例与测试：`demo/*`、`tests/selftest.cpp`
+5. 增强能力：`iface_info.h` / `net_util.h` / `ping.h` / `sntp.h` / `network_information.h` /
+   `smtp_client.h` / `imap_client.h` / `email_message.h` / `email_service.h` / `ssh.h` / `log.h` / `version.h`
+6. 示例与测试：`demo/*`、`catch_test/test_*.cpp`
 7. 构建与打包：顶层 `CMakeLists.txt`、`libyynet/CMakeLists.txt`、`scripts/package.sh`、集成模板
 
 每完成一组就编译 + 跑自测，保证每个模块都能单独编译并验证。

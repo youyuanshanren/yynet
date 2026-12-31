@@ -19,7 +19,9 @@
 # 本文件位于 3rd/yynet/cmake/yynet/
 get_filename_component(_YYNET_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
-set(YYNET_VERSION "1.0.0")
+# 版本由 scripts/package.sh 按工程版本（根 CMakeLists.txt project(VERSION)）sed 注入；占位 0.0.0 便于替换失败时被 package.sh 校验发现（9.4，不再写死
+# 1.0.0）
+set(YYNET_VERSION "0.0.0")
 set(YYNET_INCLUDE_DIR "${_YYNET_ROOT}/include")
 
 option(YYNET_USE_SHARED "Link yynet as a shared library (default: static)" OFF)
@@ -49,19 +51,105 @@ if(NOT TARGET yynet::yynet_static AND NOT TARGET yynet::yynet_shared)
     include(FindPackageHandleStandardArgs)
     find_package(Threads)
 
+    # ---- 构建特性（package.sh 随包分发的 yynet_features.cmake，9.4）----
+    # 记录预编译库实际启用的特性：OpenSSL / libssh2 / select 回退。缺省值为空 （=未知），此时按消费机探测结果尽力推断。
+    set(YYNET_PKG_WITH_OPENSSL "")
+    set(YYNET_PKG_WITH_ZLIB "")
+    set(YYNET_PKG_WITH_SSH "")
+    set(YYNET_PKG_USE_SELECT_FALLBACK "")
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/yynet_features.cmake")
+        include("${CMAKE_CURRENT_LIST_DIR}/yynet_features.cmake")
+    endif()
+
+    # ---- 第三方依赖探测（消费机就地探测，路径不进入本配置的硬编码）----
+    find_package(OpenSSL QUIET)
+    find_package(ZLIB QUIET)
+    # libssh2：pkg-config 优先，其次 find_library
+    set(_YYNET_SSH2_ITEMS "")
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(_YYNET_SSH2_PC QUIET libssh2)
+    endif()
+    if(_YYNET_SSH2_PC_FOUND)
+        foreach(_d IN LISTS _YYNET_SSH2_PC_LIBRARY_DIRS)
+            list(APPEND _YYNET_SSH2_ITEMS "-L${_d}")
+        endforeach()
+        list(APPEND _YYNET_SSH2_ITEMS "${_YYNET_SSH2_PC_LIBRARIES}")
+    else()
+        find_library(_YYNET_SSH2_LIB NAMES ssh2 libssh2)
+        if(_YYNET_SSH2_LIB)
+            set(_YYNET_SSH2_ITEMS "${_YYNET_SSH2_LIB}")
+        endif()
+    endif()
+
+    # 特性推断：包内未带 yynet_features.cmake 时按消费机探测结果推断
+    if(YYNET_PKG_WITH_OPENSSL STREQUAL "")
+        if(OPENSSL_FOUND)
+            set(YYNET_PKG_WITH_OPENSSL 1)
+        else()
+            set(YYNET_PKG_WITH_OPENSSL 0)
+        endif()
+    endif()
+    if(YYNET_PKG_WITH_SSH STREQUAL "")
+        if(_YYNET_SSH2_ITEMS)
+            set(YYNET_PKG_WITH_SSH 1)
+        else()
+            set(YYNET_PKG_WITH_SSH 0)
+        endif()
+    endif()
+
     # ---- 静态库目标 ----
     if(EXISTS "${_YYNET_LIBDIR}/libyynet.a")
+        # 9.4：回填 PUBLIC 编译宏，保证头文件宏状态与预编译库 ABI 一致
+        set(_YYNET_DEFS "YYNET_STATIC")
+        if(YYNET_PKG_WITH_OPENSSL)
+            list(APPEND _YYNET_DEFS YYNET_HAVE_OPENSSL)
+        endif()
+        if(YYNET_PKG_WITH_SSH)
+            list(APPEND _YYNET_DEFS YYNET_HAVE_SSH)
+        endif()
+        if(YYNET_PKG_USE_SELECT_FALLBACK)
+            list(APPEND _YYNET_DEFS YYNET_USE_SELECT_FALLBACK)
+        endif()
         add_library(yynet::yynet_static STATIC IMPORTED GLOBAL)
         set_target_properties(
             yynet::yynet_static
             PROPERTIES IMPORTED_LOCATION "${_YYNET_LIBDIR}/libyynet.a"
                        INTERFACE_INCLUDE_DIRECTORIES "${YYNET_INCLUDE_DIR}"
-                       INTERFACE_COMPILE_DEFINITIONS "YYNET_STATIC")
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_libraries(yynet::yynet_static INTERFACE Threads::Threads)
-        elseif(CMAKE_SYSTEM_NAME STREQUAL "QNX")
-            target_link_libraries(yynet::yynet_static INTERFACE socket)
+                       INTERFACE_COMPILE_DEFINITIONS "${_YYNET_DEFS}")
+        # 9.4：静态库必须显式链接全部第三方传递依赖，否则消费方链接 libyynet.a 时大量 undefined reference。顺序：libssh2 → OpenSSL::SSL → OpenSSL::Crypto
+        # → ZLIB → dl → Threads（链接器从左 到右解析，依赖方在先、被依赖方在后）。
+        set(_YYNET_LINK "")
+        if(YYNET_PKG_WITH_SSH AND _YYNET_SSH2_ITEMS)
+            if(NOT TARGET yynet::libssh2)
+                add_library(yynet::libssh2 INTERFACE IMPORTED GLOBAL)
+                set_target_properties(yynet::libssh2 PROPERTIES INTERFACE_LINK_LIBRARIES "${_YYNET_SSH2_ITEMS}")
+            endif()
+            list(APPEND _YYNET_LINK yynet::libssh2)
         endif()
+        if(YYNET_PKG_WITH_OPENSSL
+           AND TARGET OpenSSL::SSL
+           AND TARGET OpenSSL::Crypto)
+            list(APPEND _YYNET_LINK OpenSSL::SSL OpenSSL::Crypto)
+        elseif(YYNET_PKG_WITH_OPENSSL)
+            message(WARNING "yynet: 预编译库启用了 OpenSSL，但消费机未找到 OpenSSL 开发包，" "静态链接将出现 undefined reference")
+        endif()
+        if(YYNET_PKG_WITH_SSH AND TARGET ZLIB::ZLIB)
+            list(APPEND _YYNET_LINK ZLIB::ZLIB)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            list(APPEND _YYNET_LINK ${CMAKE_DL_LIBS}) # 静态 OpenSSL 需要 dl
+            if(TARGET Threads::Threads) # 9.3 同源：仅在目标存在时链
+                list(APPEND _YYNET_LINK Threads::Threads)
+            endif()
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+            list(APPEND _YYNET_LINK socket)
+        endif()
+        if(_YYNET_LINK)
+            target_link_libraries(yynet::yynet_static INTERFACE ${_YYNET_LINK})
+        endif()
+        unset(_YYNET_LINK)
+        unset(_YYNET_DEFS)
         # Android：bionic 自带 pthread，无需补链 依赖此传导在最终链接期剔除未用函数控体积
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
             target_link_options(yynet::yynet_static INTERFACE -Wl,--gc-sections)

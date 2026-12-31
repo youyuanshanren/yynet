@@ -51,10 +51,21 @@ bool TcpServer::listen(const SocketAddress &addr) {
   local_ = addr;
   listening_ = true;
 
+  // 绑定端口 0 时，通过 getsockname 取内核实际分配的端口（3.12）
+  if (addr.port() == 0) {
+    sockaddr_storage ss{};
+    socklen_t ssLen = sizeof(ss);
+    if (::getsockname(listenFd_.fd(), reinterpret_cast<sockaddr *>(&ss),
+                      &ssLen) == 0) {
+      local_ = SocketAddress(reinterpret_cast<sockaddr *>(&ss), ssLen);
+    }
+  }
+
   PollHandler h;
   h.fd = listenFd_.fd();
   h.events = PollEvent::kRead;
-  h.onRead = [this]() { this->handleAccept(); };
+  std::weak_ptr<int> alive = alive_;
+  h.onRead = [this, alive]() { handleAcceptEntry(alive); };
   loop_->addHandler(h);
 
   return true;
@@ -97,18 +108,35 @@ TcpServer::makeConnection_(Socket::FdType fd, const SocketAddress &peer) {
   return std::make_shared<TcpConnection>(fd, peer, loop_);
 }
 
-void TcpServer::handleAccept() {
-  // accept 直到 EAGAIN
+void TcpServer::handleAcceptEntry(const std::weak_ptr<int> &alive) {
+  // 回调入口判存活：removeHandler 异步生效前，事件循环仍可能派发
+  // 本 fd 的回调，此时对象可能已析构（3.8）
+  if (alive.expired()) {
+    return;
+  }
+  handleAccept(alive);
+}
+
+void TcpServer::handleAccept(const std::weak_ptr<int> &alive) {
+  // accept 直到 EAGAIN；每轮先检查存活标记，用户在连接回调里销毁
+  // 本对象时立即退出，不再访问已释放的成员（3.8）
   while (true) {
+    if (alive.expired() || !listening_) {
+      return;
+    }
     SocketAddress peer;
     Socket::FdType fd = listenFd_.accept(&peer);
     if (fd == Socket::kInvalidFd) {
       int err = Socket::lastError();
+      if (Socket::isInterrupted(err)) {
+        continue; // EINTR 重试
+      }
       if (Socket::isWouldBlock(err)) {
         break;
       }
-      // 其他错误，暂时忽略
-      continue;
+      // EMFILE/ENFILE/EBADF 等非暂时性错误：退出循环，
+      // 等待下一次可读事件再试，避免 100% CPU 死循环（3.7）
+      break;
     }
 
     auto conn = makeConnection_(fd, peer);
@@ -118,7 +146,11 @@ void TcpServer::handleAccept() {
     }
 
     // 连接关闭时从集合里移除（追加而不是覆盖用户的 close 回调）
-    conn->addCloseCallback([this](TcpConnection::Ptr c) {
+    // 捕获存活标记，服务器先于连接销毁时不再访问悬空 this（3.8）
+    conn->addCloseCallback([this, alive](TcpConnection::Ptr c) {
+      if (alive.expired()) {
+        return;
+      }
       std::lock_guard<std::mutex> lk(mtx_);
       connections_.erase(c);
     });

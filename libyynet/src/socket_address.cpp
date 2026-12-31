@@ -13,12 +13,28 @@
 
 #include "yynet/socket_address.h"
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
 
 #if defined(_WIN32)
+#include <winsock2.h>
 #include <ws2tcpip.h>
+
+namespace {
+// Windows 上 getaddrinfo 要求进程先调用 WSAStartup；若调用方尚未创建
+// 任何 Socket（socket.cpp 的全局 WsaInit 未触发），静态 resolve 会失败。
+// 这里按需补一次进程级初始化（与 WSACleanup 配对交由进程退出即可，
+// 重复调用只增加引用计数，无副作用）。
+struct WinsockEnsure {
+  WinsockEnsure() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+  }
+};
+void ensureWinsock() { static WinsockEnsure e; }
+} // namespace
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -34,6 +50,26 @@ SocketAddress::SocketAddress(const std::string &ip, int port)
 
 SocketAddress::SocketAddress(const char *ip, int port) {
   std::memset(&raw_, 0, sizeof(raw_));
+
+  // 端口必须落在 [0, 65535]：负数或超界直接得到无效地址（3.10）
+  if (port < 0 || port > 65535) {
+    return;
+  }
+
+  // 空指针先判空再使用，避免段错误（3.10）；nullptr 得到无效地址
+  if (ip == nullptr) {
+    return;
+  }
+
+  if (ip[0] == '\0') {
+    // 空 IP：当作 IPv4 ANY（保留旧行为：bind 通配地址）
+    auto *v4 = reinterpret_cast<sockaddr_in *>(&raw_);
+    v4->sin_family = AF_INET;
+    v4->sin_port = htons(static_cast<uint16_t>(port));
+    v4->sin_addr.s_addr = htonl(INADDR_ANY);
+    len_ = sizeof(sockaddr_in);
+    return;
+  }
 
   // IPv6 检测：含 ':' 或 ip6 地址形式
   if (std::strchr(ip, ':') != nullptr) {
@@ -53,7 +89,7 @@ SocketAddress::SocketAddress(const char *ip, int port) {
   v4->sin_family = AF_INET;
   v4->sin_port = htons(static_cast<uint16_t>(port));
 
-  if (ip == nullptr || ip[0] == '\0' || std::strcmp(ip, "0.0.0.0") == 0) {
+  if (std::strcmp(ip, "0.0.0.0") == 0) {
     v4->sin_addr.s_addr = htonl(INADDR_ANY);
   } else {
     if (inet_pton(AF_INET, ip, &v4->sin_addr) != 1) {
@@ -156,7 +192,16 @@ std::string SocketAddress::path() const {
     return {};
   }
   const auto *u = reinterpret_cast<const sockaddr_un *>(&raw_);
-  return std::string(u->sun_path);
+  // sun_path 不保证 NUL 结尾：以 addrLen 内的实际长度截取，防越界读（3.11）
+  size_t maxLen =
+      static_cast<size_t>(len_) > offsetof(sockaddr_un, sun_path)
+          ? static_cast<size_t>(len_) - offsetof(sockaddr_un, sun_path)
+          : 0;
+  if (maxLen == 0) {
+    return {};
+  }
+  return std::string(
+      u->sun_path, strnlen(u->sun_path, std::min(maxLen, sizeof(u->sun_path))));
 }
 
 std::string SocketAddress::toString() const {
@@ -164,7 +209,13 @@ std::string SocketAddress::toString() const {
   if (isUnix()) {
     oss << "unix:" << path();
   } else if (isIpv6()) {
-    oss << "[" << ip() << "]:" << port();
+    oss << "[" << ip() << "]";
+    // IPv6 scope：sin6_scope_id 非零时补 %zone（3.10）
+    const auto *v6 = reinterpret_cast<const sockaddr_in6 *>(&raw_);
+    if (v6->sin6_scope_id != 0) {
+      oss << "%" << v6->sin6_scope_id;
+    }
+    oss << ":" << port();
   } else if (isIpv4()) {
     oss << ip() << ":" << port();
   } else {
@@ -175,6 +226,38 @@ std::string SocketAddress::toString() const {
 
 SocketAddress SocketAddress::fromLocalHost(int port) {
   return SocketAddress("127.0.0.1", port);
+}
+
+std::vector<SocketAddress> SocketAddress::resolve(const std::string &host,
+                                                  int port) {
+  std::vector<SocketAddress> out;
+  if (port < 0 || port > 65535 || host.empty()) {
+    return out;
+  }
+#if defined(_WIN32)
+  ensureWinsock();
+#endif
+
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC; // IPv4 / IPv6 都要
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_ADDRCONFIG;
+
+  addrinfo *res = nullptr;
+  int rc =
+      ::getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res);
+  if (rc != 0 || res == nullptr) {
+    return out;
+  }
+
+  for (addrinfo *p = res; p != nullptr; p = p->ai_next) {
+    if (p->ai_addr == nullptr || p->ai_addrlen <= 0) {
+      continue;
+    }
+    out.emplace_back(p->ai_addr, static_cast<socklen_t>(p->ai_addrlen));
+  }
+  ::freeaddrinfo(res);
+  return out;
 }
 
 } // namespace yynet

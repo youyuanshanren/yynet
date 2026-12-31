@@ -34,15 +34,22 @@ yynet/
 │   │   ├── iface_info.h          # NIC enumeration / status
 │   │   ├── net_util.h            # Default route / multi-NIC bind / DNS
 │   │   ├── ping.h                # ICMP Ping (Raw / Dgram / Subprocess)
-│   │   └── sntp.h                # RFC 4330 SNTP client
+│   │   ├── sntp.h                # RFC 4330 SNTP client
+│   │   ├── ssh.h                 # SSH2 client (libssh2, password / public key / exec / execAsync)
+│   │   ├── smtp_client.h         # SMTP client (SSL / STARTTLS / plaintext, AUTH LOGIN / PLAIN)
+│   │   ├── imap_client.h         # IMAP client (SSL, SEARCH, ENVELOPE summaries, RFC822 fetch)
+│   │   ├── email_message.h       # MIME message builder (multipart / attachments / encoded headers)
+│   │   ├── email_service.h       # One-step email helper (login + send + inbox query)
+│   │   ├── network_information.h # Network reachability monitor (Online / Site / Local / Disconnected)
+│   │   ├── log.h                 # Unified logging (level filter + sink callback)
+│   │   └── version.h             # Version and build info (version / git commit / build time)
 │   ├── src/                      # Implementation
 │   └── platform/qnx/             # QNX compatibility fix headers
 ├── demo/                         # Demo programs (BUILD_DEMO=ON)
 ├── catch_test/                   # Unit tests (Catch2, BUILD_TESTS=ON)
-│   ├── CMakeLists.txt            # Auto-generates an executable for each test_*.cpp
-│   └── test_yynet.cpp            # Full test suite (Linux / Android)
-├── third_party/                  # Third-party single-header libraries
-│   └── catch/catch.hpp           # Catch2 v2.13.9 single-header
+│   ├── CMakeLists.txt            # Auto-generates an executable + ctest entry per test_*.cpp
+│   ├── catch/catch.hpp           # Catch2 v2.13.9 single-header
+│   └── test_*.cpp                # Tests split per module (currently 20: email / log / version / network info included)
 ├── tools/                        # Helper scripts (consistent with yytools)
 │   ├── format_all.py             # Batch clang-format + cmake-format
 │   ├── search_chinese_literal.py # Chinese comment scanner
@@ -64,6 +71,8 @@ Top-level switches (all OFF by default, consistent with yytools):
 | `BUILD_DEMO` | OFF | Build demos under `demo/` |
 | `BUILD_TESTS` | OFF | Build `catch_test/` and register ctest |
 | `YYNET_USE_SELECT` | OFF | Force select fallback implementation |
+| `YYNET_BUILD_DOC` | OFF | Build Doxygen HTML docs (skipped automatically if Doxygen is not installed) |
+| `YYNET_BUILD_DOC_PDF` | OFF | Also generate PDF docs (requires LaTeX/pdflatex) |
 
 ### Linux host
 
@@ -82,8 +91,9 @@ cmake -S . -B build-android-arm64 \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
     -DBUILD_DEMO=ON -DBUILD_TESTS=ON
 cmake --build build-android-arm64 -j$(nproc)
-adb push build-android-arm64/catch_test/test_yynet /data/local/tmp/
-adb shell "chmod +x /data/local/tmp/test_yynet && /data/local/tmp/test_yynet"
+# Tests are split per module, output at build-android-arm64/bin/catch_test/test_*; run them one by one:
+adb push build-android-arm64/bin/catch_test /data/local/tmp/
+adb shell "cd /data/local/tmp/catch_test && for t in test_*; do echo == \$t ==; chmod +x \$t && ./\$t || echo FAILED: \$t; done"
 ```
 
 ### QNX aarch64
@@ -116,7 +126,7 @@ cmake -S . -B build-win32 \
 cmake --build build-win32 -j$(nproc)
 ```
 
-Outputs static PE32 exes depending only on system DLLs (KERNEL32 / msvcrt / WS2_32), runnable on Win10 x86 as-is (real-machine verified 2026-12: 15/15 tests + 8/8 demos all green, including ICMP ping, Unix domain sockets, multicast/broadcast, WebSocket).
+Outputs static PE32 exes depending only on system DLLs (KERNEL32 / msvcrt / WS2_32), runnable on Win10 x86 as-is (real-machine verified 2026-12: tests and demos all green, including ICMP ping, Unix domain sockets, multicast/broadcast, WebSocket).
 
 Windows notes:
 
@@ -148,7 +158,7 @@ Consumer:
 
 ```cmake
 find_package(yynet REQUIRED)
-target_link_libraries(app PRIVATE yynet::yynet)   # Static/dynamic determined by YYNET_USE_SHARED
+target_link_libraries(app PRIVATE yynet::yynet)   # Static/dynamic chosen by YYNET_BUILD_SHARED at build time
 ```
 
 Install artifacts:
@@ -176,13 +186,17 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ## Build / Self-Test Status
 
-| Platform | Build | Self-test (ctest / test_yynet) |
+Tests are split into `catch_test/test_*.cpp`: each file builds one executable target and registers
+a ctest entry with the same name. PASS / SKIP counts evolve with the test suite; consult the actual
+`ctest` output after building.
+
+| Platform | Build | Self-test (ctest) |
 |---|---|---|
-| Linux x86_64  | ✅ Library + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
-| Android arm64 | ✅ Library + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP (Raw ping, SNTP limited by device environment) |
+| Linux x86_64  | ✅ Library + demos | ✅ Full ctest run green (verified 2026-12-31, incl. offline email protocol tests) |
+| Android arm64 | ✅ Library + demos | ✅ All tests pass (Raw ping, SNTP and other environment-limited cases SKIP automatically) |
 | QNX aarch64   | ✅ Library + demos | Cross-compiles OK (no device run) |
-| Windows x64   | ✅ Library + demos | ✅ 15/15 test cases pass (MSVC 2022 + Ninja, Win10 19045) |
-| Windows x86 (MinGW i686 cross) | ✅ 68 targets / 24 PE32 exes, system DLLs only | ✅ 15/15 tests + 8/8 demos pass (run on real Win10) |
+| Windows x64   | ✅ Library + demos | ✅ Tests pass on real machine (MSVC 2022 + Ninja, Win10 19045) |
+| Windows x86 (MinGW i686 cross) | ✅ Library + demos, system DLLs only | ✅ Tests + demos pass (run on real Win10) |
 
 ## Event Loops: epoll / poll / select
 
@@ -219,26 +233,46 @@ loop->addHandler(h);
 loop->run();   // Blocks until loop->stop()
 ```
 
-`EpollLoop` / `PollLoop` also support timers (the API was promoted to the `EventLoopBase` base class):
+All three implementations support timers (the API was promoted to the `EventLoopBase` base class,
+including `SelectLoop`), and tasks can be dispatched from other threads onto the loop thread:
 
 ```cpp
 auto id = ep->addTimer(1000, [](){ /* runs after 1s */ });
 ep->cancelTimer(id);
+
+loop->queueInLoop([](){ /* posted from another thread, runs on the loop thread */ });
+loop->runInLoop([](){ /* runs synchronously on the loop thread; called from another thread it waits for completion there */ });
 ```
+
+`run()` blocks until `stop()`; `stop()` may be called before `run()` or from any thread
+(the request is recorded, the next `run()` returns immediately), and interfaces lazily
+initialize when `init()` was not called explicitly.
 
 Full runnable example: `demo/demo_event_loop.cpp` (epoll / poll / select three backends).
 
-## Self-Test (test_yynet)
+## Self-Test (Catch2, split per module)
 
-`catch_test/test_yynet.cpp` validates each class individually, works on both Linux and Android:
+With `BUILD_TESTS=ON`, every `test_*.cpp` under `catch_test/` builds into its own executable
+(output at `build/bin/catch_test/`) and registers a ctest entry with the same name:
 
 ```bash
-./test_yynet                  # All test cases
-./test_yynet tcp udp ws       # Only specified cases
+ctest --test-dir build --output-on-failure            # All tests
+./build/bin/catch_test/test_tcp -s -r compact          # TCP module only
 # Exit code 0 = all PASS; SKIP = environment not supported (e.g. SNTP without internet)
 ```
 
-Covers: Buffer (append/peek/find/reserve/read/hasWritten/retrieve/swap), SocketAddress, Socket (NonBlocking/NoDelay/KeepAlive/ReusePort/send & recv buffers/errorString), EpollLoop / PollLoop / SelectLoop (cross-thread addHandler, timers, updateHandler), TcpServer/TcpClient/TcpConnection (connection count, isConnected, peerAddress, send overloads), UdpServer/UdpClient, UdpMulticast (join/leave + real packet), UdpBroadcast (enable/sendAll + real packet), UnixSocket, Heartbeat, WsServer/WsClient/WsConnection (text/binary round-trip, ping/pong, close), IfaceInfo (list/findByName/findByIndex/localIpv4s/localIpv6s/firstGlobalIpv4/two backends), NetUtil (routeTo/defaultIface/resolveFirst/connectViaIface/bindToIfaceAddress/two bindSocketToIface), Ping (Auto/Raw/Dgram/Subprocess four modes + continuous ping callback), SntpClient.
+Currently 20 test modules (about 54 cases), covering: Buffer (append/peek/find/reserve/read/hasWritten/retrieve/swap),
+SocketAddress, Socket (NonBlocking/NoDelay/KeepAlive/ReusePort/send & recv buffers/errorString),
+EventLoop (three backends: cross-thread addHandler, timers, updateHandler, queueInLoop/runInLoop),
+TcpServer/TcpClient/TcpConnection (connection count, isConnected, peerAddress, send overloads,
+connect timeout, domain connect, input/output high water marks), UdpServer/UdpClient,
+UdpMulticast (join/leave + real packet), UdpBroadcast (enable/sendAll + real packet), UnixSocket,
+Heartbeat, WsServer/WsClient/WsConnection (client frame masking, Sec-WebSocket-Accept validation,
+text/binary round-trip, ping/pong, close), IfaceInfo (list/findByName/findByIndex/localIpv4s/localIpv6s/firstGlobalIpv4/two backends),
+NetUtil (routeTo/defaultIface/resolveFirst/connectViaIface/bindToIfaceAddress/two bindSocketToIface, DNS cache),
+Ping (Auto/Raw/Dgram/Subprocess four modes + continuous ping callback), SntpClient, NetworkInformation,
+Log, Version, SSH (stub + optional env-var end-to-end), Email (SMTP/IMAP/EmailMessage/EmailService
+offline protocol tests against a local fake server, plus optional real-mailbox integration tests, see Usage Guide 13.5).
 
 ## Multi-NIC Usage Example
 
@@ -295,6 +329,9 @@ int64_t now = yynet::SntpClient::adjustedNowMs(r);   // System time aligned
 | demo_broadcast | UDP broadcast |
 | demo_unix_socket | Unix Domain Socket |
 | demo_event_loop | Same echo server demonstrating epoll / poll / select three backends |
-| catch_test/test_yynet | Per-class self-test (Linux / Android) |
+| demo_network_information | Network reachability probing (online / site-limited) |
+| demo_email | Verification-code mail send + inbox check (SMTP / IMAP, see Usage Guide chapter 13) |
 
 For more complete per-module API usage, see [docs/使用说明.md](docs/使用说明.md).
+
+- Known defects and security notes (audit list covering email, WebSocket, event loop, etc.): [docs/known_issues.md](docs/known_issues.md)

@@ -110,6 +110,70 @@ static void testBuffer()
                && std::string( e.peek(), e.readableBytes() ) == "WXYZ" );
 
     check( "npos", Buffer::npos == std::string::npos );
+
+    // ---- 3.9 自追加 UAF：append 自身内存后内容必须正确 ----
+    section( "Buffer self-append / extreme retrieve / reserve" );
+    {
+        Buffer s( 4 );
+        s.append( "abcdef" );
+        // 触发扩容：源指针在自身缓冲区内，扩容/搬移后不得使用失效指针
+        s.append( s.peek(), s.readableBytes() );
+        check( "self-append doubles content",
+               s.readableBytes() == 12 &&
+                   std::string( s.peek(), 12 ) == "abcdefabcdef",
+               "got=[" + std::string( s.peek(), s.readableBytes() ) + "]" );
+
+        // 从缓冲区中部自追加
+        Buffer m( 4 );
+        m.append( "0123456789" );
+        m.retrieve( 2 ); // 可读 "23456789"
+        m.append( m.peek() + 1, 3 ); // 追加 "345"，仍可能触发搬移/扩容
+        check( "mid-buffer self-append",
+               std::string( m.peek(), m.readableBytes() ) == "23456789345",
+               "got=[" + std::string( m.peek(), m.readableBytes() ) + "]" );
+
+        // 越界 retrieve：不超过可读字节数，索引归零
+        Buffer r;
+        r.append( "hi" );
+        r.retrieve( 1000 );
+        check( "retrieve beyond readable clamps",
+               r.readableBytes() == 0 && r.totalCapacity()>= 2 );
+        r.retrieve( 5 ); // 空缓冲 retrieve 不崩
+        check( "retrieve on empty", r.readableBytes() == 0 );
+
+        // reserve(0) / hasWritten 截断
+        Buffer z( 8 );
+        z.reserve( 0 );
+        check( "reserve(0)", z.totalCapacity() == 8 );
+        z.reserve( z.totalCapacity() * 4 );
+        check( "reserve grow", z.totalCapacity()>= 32 );
+        char* w2 = z.writable();
+        std::memset( w2, 'q', z.writableBytes() );
+        z.hasWritten( z.totalCapacity() + 100 ); // 超写索引截断到容量
+        check( "hasWritten clamps to capacity",
+               z.readableBytes() == z.totalCapacity(),
+               "readable=" + std::to_string( z.readableBytes() ) +
+                   " cap=" + std::to_string( z.totalCapacity() ) );
+
+        // 全部读空后 reserve 再写：索引复位路径
+        z.retrieveAll();
+        z.reserve( 1024 );
+        z.append( "again" );
+        check( "write after retrieveAll+reserve",
+               std::string( z.peek(), 5 ) == "again" );
+
+        // 大数据自追加（跨扩容多轮）
+        Buffer big( 8 );
+        std::string payload( 3000, 'y' );
+        big.append( payload );
+        big.append( big.peek(), big.readableBytes() );
+        bool okBig = big.readableBytes() == 6000;
+        for ( size_t i = 0; okBig && i< 6000; ++i )
+        {
+            okBig = big.peek()[ i ] == 'y';
+        }
+        check( "big self-append", okBig );
+    }
 }
 
 

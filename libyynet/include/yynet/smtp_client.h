@@ -11,9 +11,9 @@
  * @remarks
  *          SMTP 协议客户端，支持：
  *            - SSL/TLS 连接（端口 465，隐式 TLS）
- *            - STARTTLS（端口 587，先明文再升级 TLS）
- *            - 明文连接（端口 25）
- *            - SMTP AUTH LOGIN 认证
+ *            - STARTTLS（端口 587 / 25 配合 useSsl=true，先明文再升级 TLS）
+ *            - 明文连接（端口 25 配合 useSsl=false）
+ *            - SMTP AUTH LOGIN / PLAIN 认证（TLS 下校验证书链与主机名）
  *          用法：
  *            yynet::SmtpClient smtp("smtp.example.com", 465, true);
  *            smtp.connect();
@@ -40,8 +40,10 @@ class EmailMessage;
  * **********************************************************************
  * @remarks
  *          同步阻塞式 SMTP 客户端。
- *          SSL/TLS 通过 OpenSSL 实现（编译时需链接 -lssl -lcrypto）。
- *          未 OpenSSL 时自动降级为明文连接。
+ *          SSL/TLS 通过 OpenSSL 实现（编译时需链接 -lssl -lcrypto），
+ *          默认校验服务器证书链与主机名/SNI。
+ *          未编译 OpenSSL 时若 useSsl=true 将明确报错返回
+ * false（不静默降级明文，避免凭据泄露）。
  ************************************************************************/
 class YYNET_API SmtpClient {
   DELETE_COPY_MOVE(SmtpClient)
@@ -82,12 +84,13 @@ public:
 
   /************************************************************************
    * @brief   连接到 SMTP 服务器
-   * @param   timeoutMs 连接超时，默认 10000 毫秒
+   * @param   timeoutMs 连接超时，默认 10000 毫秒（约束建连、TLS
+   * 握手及后续默认读写超时）
    * @return  成功返回 true
    * **********************************************************************
    * @remarks
-   * 连接后等待服务器问候（220）。
-   * SSL 模式下自动完成 SSL 握手。
+   * 连接后等待服务器问候（220）并执行 EHLO（STARTTLS 模式握手后重新 EHLO）。
+   * SSL 模式下自动完成 SSL 握手。重复调用会先关闭旧连接。
    ************************************************************************/
   bool connect(int timeoutMs = 10000);
 
@@ -141,13 +144,21 @@ public:
   const std::string &error() const;
 
 private:
-  // 发送 SMTP 命令并等待响应
-  bool sendCommand(const std::string &cmd, int expectedCode);
+  // 关闭当前连接并释放 SSL 资源（幂等）
+  void closeConnection();
 
-  // 读取一行响应（去除 \r\n）
+  // 发送 SMTP 命令并等待完整响应，校验响应码为 expectedCode
+  bool sendCommand(const std::string &cmd, int expectedCode,
+                   std::string *fullResp = nullptr);
+
+  // 发送原始字节（处理部分写与 SSL 层）
+  bool writeRaw(const std::string &data, int timeoutMs);
+
+  // 读取一行响应（去除 \r\n，支持跨 recv 缓冲与超时控制）
   bool readLine(std::string &line, int timeoutMs);
 
-  // 读取多行响应（所有行代码相同）
+  // 读取完整响应（含多行 xxx-... / xxx ...，行之间以 '\n'
+  // 拼接，末尾带最后响应码行）
   bool readResponse(std::string &response, int timeoutMs);
 
   // SSL 握手
@@ -157,13 +168,16 @@ private:
   uint16_t port_;
   ConnectionMode mode_;
 
-  // 底层 fd（使用 yynet::Socket）
-  Socket::FdType fd_{Socket::kInvalidFd};
+  // 底层 socket（RAII 拥有所有权，杜绝提前关闭与二次 close）
+  Socket sock_;
 
   // SSL 上下文
   void *sslCtx_ = nullptr; // SSL_CTX*
   void *ssl_ = nullptr;    // SSL*
 
+  std::string recvBuf_;   // 跨 recv 保留的未消费字节
+  std::string ehloResp_;  // 最近一次 EHLO 完整响应（含支持的 AUTH 机制）
+  int timeoutMs_ = 10000; // connect 传入的默认超时
   std::string error_;
 };
 

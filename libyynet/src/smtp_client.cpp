@@ -5,42 +5,26 @@
  * @brief   SMTP 客户端实现（RFC 5321）
  * @file    smtp_client.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
- * @version 0.0.1
- * @date    2026-12-10
+ * @version 1.2.0
+ * @date    2026-12-31
  * **********************************************************************
  * @remarks
  ************************************************************************/
 #include "yynet/smtp_client.h"
 #include "yynet/email_message.h"
 
-#include <cstring>
-#include <iostream>
+#include <cctype>
+#include <set>
+#include <vector>
 
-#include "yynet/net_util.h"
-#include "yynet/socket.h"
-
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/types.h>
-#include <unistd.h>
-#endif
-
-// OpenSSL
-#if defined(YYNET_HAVE_OPENSSL)
-#include <openssl/err.h>
-#include <openssl/ssl.h>
-#endif
+#include "mail_net_util.h"
 
 namespace yynet {
 
 namespace {
+
+using maildetail::recvSome;
+using maildetail::sendAll;
 
 // Base64 编码
 std::string base64Encode(const std::string &input) {
@@ -50,9 +34,10 @@ std::string base64Encode(const std::string &input) {
   out.reserve((input.size() + 2) / 3 * 4);
   size_t i = 0;
   while (i + 2 < input.size()) {
-    uint32_t val = (static_cast<unsigned char>(input[i]) << 16) |
-                   (static_cast<unsigned char>(input[i + 1]) << 8) |
-                   static_cast<unsigned char>(input[i + 2]);
+    uint32_t val =
+        (static_cast<uint32_t>(static_cast<unsigned char>(input[i])) << 16) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(input[i + 1])) << 8) |
+        static_cast<uint32_t>(static_cast<unsigned char>(input[i + 2]));
     out.push_back(tbl[(val >> 18) & 0x3F]);
     out.push_back(tbl[(val >> 12) & 0x3F]);
     out.push_back(tbl[(val >> 6) & 0x3F]);
@@ -60,9 +45,11 @@ std::string base64Encode(const std::string &input) {
     i += 3;
   }
   if (i < input.size()) {
-    uint32_t val = static_cast<unsigned char>(input[i]) << 16;
+    uint32_t val = static_cast<uint32_t>(static_cast<unsigned char>(input[i]))
+                   << 16;
     if (i + 1 < input.size()) {
-      val |= static_cast<unsigned char>(input[i + 1]) << 8;
+      val |= static_cast<uint32_t>(static_cast<unsigned char>(input[i + 1]))
+             << 8;
     }
     out.push_back(tbl[(val >> 18) & 0x3F]);
     out.push_back(tbl[(val >> 12) & 0x3F]);
@@ -72,23 +59,183 @@ std::string base64Encode(const std::string &input) {
   return out;
 }
 
-// 设置 socket 超时
-void setSocketTimeout(Socket::FdType fd, int timeoutMs) {
-#if defined(_WIN32)
-  // Windows 的 SO_RCVTIMEO/SO_SNDTIMEO 取 DWORD 毫秒数，
-  // setsockopt 的第 4 个参数固定是 const char*，必须强转。
-  DWORD tv = static_cast<DWORD>(timeoutMs);
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv),
-               sizeof(tv));
-  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&tv),
-               sizeof(tv));
-#else
-  struct timeval tv;
-  tv.tv_sec = timeoutMs / 1000;
-  tv.tv_usec = (timeoutMs % 1000) * 1000;
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
+std::string trimCopy(const std::string &s) {
+  size_t b = 0, e = s.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) {
+    ++b;
+  }
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) {
+    --e;
+  }
+  return s.substr(b, e - b);
+}
+
+std::string lowerCopy(const std::string &s) {
+  std::string r = s;
+  for (char &c : r) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return r;
+}
+
+int responseCode(const std::string &lineOrResp) {
+  if (lineOrResp.size() < 3 ||
+      !std::isdigit(static_cast<unsigned char>(lineOrResp[0])) ||
+      !std::isdigit(static_cast<unsigned char>(lineOrResp[1])) ||
+      !std::isdigit(static_cast<unsigned char>(lineOrResp[2]))) {
+    return -1;
+  }
+  return (lineOrResp[0] - '0') * 100 + (lineOrResp[1] - '0') * 10 +
+         (lineOrResp[2] - '0');
+}
+
+// 规范化所有换行为 CRLF
+std::string normalizeCrlf(const std::string &in) {
+  std::string out;
+  out.reserve(in.size() + 16);
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '\r') {
+      if (i + 1 < in.size() && in[i + 1] == '\n') {
+        ++i;
+      }
+      out += "\r\n";
+    } else if (in[i] == '\n') {
+      out += "\r\n";
+    } else {
+      out.push_back(in[i]);
+    }
+  }
+  return out;
+}
+
+// SMTP 地址（MAIL FROM / RCPT TO 用）合法性检查：防命令注入
+bool isSafeMailAddress(const std::string &addr) {
+  if (addr.empty() || addr.find('@') == std::string::npos) {
+    return false;
+  }
+  for (char c : addr) {
+    unsigned char uc = static_cast<unsigned char>(c);
+    if (uc <= 32 || c == '<' || c == '>' || c == ',' || c == '(' || c == ')') {
+      return false;
+    }
+  }
+  return true;
+}
+
+// 从 From/To/Cc 字段值提取邮箱地址列表（支持尖括号地址、裸地址、逗号分隔）
+std::vector<std::string> extractAddresses(const std::string &value) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  bool foundBracket = false;
+  while (true) {
+    size_t lt = value.find('<', pos);
+    if (lt == std::string::npos) {
+      break;
+    }
+    size_t gt = value.find('>', lt + 1);
+    if (gt == std::string::npos) {
+      break;
+    }
+    std::string a = trimCopy(value.substr(lt + 1, gt - lt - 1));
+    if (!a.empty()) {
+      out.push_back(a);
+    }
+    foundBracket = true;
+    pos = gt + 1;
+  }
+  if (!foundBracket) {
+    size_t start = 0;
+    while (start <= value.size()) {
+      size_t comma = value.find(',', start);
+      std::string seg = (comma == std::string::npos)
+                            ? value.substr(start)
+                            : value.substr(start, comma - start);
+      seg = trimCopy(seg);
+      // 形如 Name <addr> 已被上面覆盖；裸地址可能写成 "Name" addr@dom
+      if (seg.find(' ') != std::string::npos) {
+        size_t sp = seg.find_last_of(" \t");
+        seg = trimCopy(seg.substr(sp + 1));
+      }
+      if (seg.size() >= 2 && seg.front() == '"' && seg.back() == '"') {
+        seg = seg.substr(1, seg.size() - 2);
+      }
+      if (!seg.empty()) {
+        out.push_back(seg);
+      }
+      if (comma == std::string::npos) {
+        break;
+      }
+      start = comma + 1;
+    }
+  }
+  return out;
+}
+
+// 解析邮件头部（处理折行与大小写），提取 From / To / Cc
+void extractEnvelopeHeaders(const std::string &rawMessage,
+                            std::vector<std::string> &froms,
+                            std::vector<std::string> &rcpts) {
+  std::string norm = normalizeCrlf(rawMessage);
+  size_t hdrEnd = norm.find("\r\n\r\n");
+  std::string hdr =
+      (hdrEnd == std::string::npos) ? norm : norm.substr(0, hdrEnd);
+
+  std::vector<std::pair<std::string, std::string>> unfolded;
+  size_t pos = 0;
+  while (pos <= hdr.size()) {
+    size_t eol = hdr.find("\r\n", pos);
+    std::string line = (eol == std::string::npos) ? hdr.substr(pos)
+                                                  : hdr.substr(pos, eol - pos);
+    if (!line.empty() && (line[0] == ' ' || line[0] == '\t') &&
+        !unfolded.empty()) {
+      unfolded.back().second += " " + trimCopy(line);
+    } else {
+      size_t colon = line.find(':');
+      if (colon != std::string::npos) {
+        unfolded.emplace_back(lowerCopy(trimCopy(line.substr(0, colon))),
+                              trimCopy(line.substr(colon + 1)));
+      }
+    }
+    if (eol == std::string::npos) {
+      break;
+    }
+    pos = eol + 2;
+  }
+
+  for (const auto &kv : unfolded) {
+    if (kv.first == "from") {
+      auto v = extractAddresses(kv.second);
+      for (const auto &a : v) {
+        froms.push_back(a);
+      }
+    } else if (kv.first == "to" || kv.first == "cc") {
+      auto v = extractAddresses(kv.second);
+      for (const auto &a : v) {
+        rcpts.push_back(a);
+      }
+    }
+  }
+}
+
+// SMTP DATA dot-stuffing（RFC 5321 4.5.2）：行首 '.' 双写，结尾 \r\n.\r\n
+std::string dotStuff(const std::string &normMsg) {
+  std::string out;
+  out.reserve(normMsg.size() + 16);
+  size_t pos = 0;
+  bool atLineStart = true;
+  while (pos < normMsg.size()) {
+    if (atLineStart && normMsg[pos] == '.') {
+      out.push_back('.');
+    }
+    char c = normMsg[pos++];
+    out.push_back(c);
+    atLineStart = (c == '\n');
+  }
+  if (out.size() < 2 || out.compare(out.size() - 2, 2, "\r\n") != 0) {
+    out += "\r\n";
+  }
+  out += ".\r\n";
+  return out;
 }
 
 } // namespace
@@ -103,88 +250,68 @@ SmtpClient::SmtpClient(const std::string &host, uint16_t port, bool useSsl)
   }
 }
 
-SmtpClient::~SmtpClient() {
+SmtpClient::~SmtpClient() { closeConnection(); }
+
+void SmtpClient::closeConnection() {
+#if defined(YYNET_HAVE_OPENSSL)
   if (ssl_) {
-#if defined(YYNET_HAVE_OPENSSL)
-    SSL_shutdown(static_cast<SSL *>(ssl_));
-    SSL_free(static_cast<SSL *>(ssl_));
-#endif
+    SSL *ssl = static_cast<SSL *>(ssl_);
+    // 若对端未正常关闭则 SSL_shutdown 可能返回 <=0，这里仅尽力通知后直接释放
+    SSL_shutdown(ssl);
   }
-  if (sslCtx_) {
-#if defined(YYNET_HAVE_OPENSSL)
-    SSL_CTX_free(static_cast<SSL_CTX *>(sslCtx_));
+  maildetail::freeSsl(ssl_, sslCtx_);
 #endif
-  }
-  if (fd_ != Socket::kInvalidFd) {
-#if defined(_WIN32)
-    ::closesocket(fd_);
-#else
-    ::close(fd_);
-#endif
-    fd_ = Socket::kInvalidFd;
-  }
+  sock_.close();
+  recvBuf_.clear();
+  ehloResp_.clear();
 }
 
 bool SmtpClient::connect(int timeoutMs) {
+  closeConnection();
   error_.clear();
+  timeoutMs_ = (timeoutMs > 0) ? timeoutMs : 10000;
 
-  // DNS 解析
-  SocketAddress addr;
-  if (!NetUtil::resolveFirst(host_, addr, port_)) {
-    error_ = "DNS resolution failed: " + host_;
+  if (!maildetail::connectTcp(host_, port_, timeoutMs_, sock_, error_)) {
+    closeConnection();
     return false;
   }
 
-  // 创建 TCP socket
-  Socket sock(AF_INET, SOCK_STREAM, 0);
-  if (!sock.isValid()) {
-    error_ = "socket creation failed";
-    return false;
-  }
-  fd_ = sock.fd();
-  setSocketTimeout(fd_, timeoutMs);
-
-  // 连接
-  if (::connect(fd_, addr.addr(), addr.addrLen()) < 0) {
-    error_ = "connect failed: " + host_;
-    return false;
-  }
-
-  // SSL 握手
   if (mode_ == ConnectionMode::SslConnection) {
     if (!sslHandshake()) {
+      closeConnection();
       return false;
     }
   }
 
-  // 读取服务器问候（220）
-  std::string response;
-  if (!readResponse(response, timeoutMs)) {
-    error_ = "no server greeting";
+  std::string resp;
+  if (!readResponse(resp, timeoutMs_)) {
+    error_ = "no server greeting" + (error_.empty() ? "" : (": " + error_));
+    closeConnection();
     return false;
   }
-  if (response.size() < 3 || response[0] != '2' || response[1] != '2' ||
-      response[2] != '0') {
-    error_ = "bad greeting: " + response;
-    return false;
-  }
-
-  // EHLO
-  std::string localHost = "localhost";
-  if (!sendCommand("EHLO " + localHost, 250)) {
+  if (responseCode(resp) != 220) {
+    error_ = "bad greeting: " + resp;
+    closeConnection();
     return false;
   }
 
-  // STARTTLS
+  if (!sendCommand("EHLO localhost", 250, &ehloResp_)) {
+    closeConnection();
+    return false;
+  }
+
   if (mode_ == ConnectionMode::StartTlsConnection) {
     if (!sendCommand("STARTTLS", 220)) {
+      closeConnection();
       return false;
     }
     if (!sslHandshake()) {
+      closeConnection();
       return false;
     }
-    // TLS 握手后需重新 EHLO
-    if (!sendCommand("EHLO " + localHost, 250)) {
+    // TLS 握手后需重新 EHLO 获取加密通道下的扩展能力
+    if (!sendCommand("EHLO localhost", 250, &ehloResp_)) {
+      closeConnection();
       return false;
     }
   }
@@ -195,147 +322,124 @@ bool SmtpClient::connect(int timeoutMs) {
 bool SmtpClient::login(const std::string &username,
                        const std::string &password) {
   error_.clear();
-
-  // AUTH LOGIN
-  if (!sendCommand("AUTH LOGIN", 334)) {
+  if (!sock_.isValid()) {
+    error_ = "not connected";
     return false;
   }
 
-  // 发送 base64 用户名
-  std::string b64User = base64Encode(username);
-  std::string resp;
-  if (!readLine(resp, 10000)) {
-    error_ = "auth username timeout";
-    return false;
-  }
-  if (resp.size() < 3 || resp[0] != '3' || resp[1] != '3' || resp[2] != '4') {
-    error_ = "auth username rejected: " + resp;
-    return false;
-  }
-  std::string cmd = b64User + "\r\n";
-  if (::send(fd_, cmd.c_str(), cmd.size(), 0) < 0) {
-    error_ = "send username failed";
+  // 内部步骤：错误信息不回显 cmd 内容，避免 base64 凭据进入日志/error_
+  auto step = [&](const std::string &wireData, int expected,
+                  const std::string &label, std::string *respOut = nullptr) {
+    if (!writeRaw(wireData + "\r\n", timeoutMs_)) {
+      error_ = label + " send failed: " + error_;
+      return false;
+    }
+    std::string resp;
+    if (!readResponse(resp, timeoutMs_)) {
+      error_ =
+          label + " response failed: " + (error_.empty() ? "timeout" : error_);
+      return false;
+    }
+    int code = responseCode(resp);
+    bool match = (code == expected) || (expected == 250 && code == 251);
+    if (respOut) {
+      *respOut = resp;
+    }
+    if (!match) {
+      error_ = label + " rejected (" + std::to_string(code) + "): " + resp;
+      return false;
+    }
+    return true;
+  };
+
+  // 优先 AUTH LOGIN
+  std::string loginResp;
+  if (!step("AUTH LOGIN", 334, "AUTH LOGIN", &loginResp)) {
+    // 若服务器不支持 LOGIN 且声明支持 PLAIN，回退 AUTH PLAIN
+    if (ehloResp_.find("PLAIN") != std::string::npos) {
+      std::string plainToken;
+      plainToken.push_back('\0');
+      plainToken += username;
+      plainToken.push_back('\0');
+      plainToken += password;
+      std::string b64 = base64Encode(plainToken);
+      std::string plResp;
+      // 尝试 SASL 初始响应方式；若返回 334 则补发 token
+      if (!step("AUTH PLAIN " + b64, 235, "AUTH PLAIN", &plResp)) {
+        if (responseCode(plResp) == 334) {
+          return step(b64, 235, "AUTH PLAIN token");
+        }
+        return false;
+      }
+      return true;
+    }
     return false;
   }
 
-  // 读取 334 响应
-  if (!readLine(resp, 10000)) {
-    error_ = "auth password timeout";
+  if (!step(base64Encode(username), 334, "AUTH username")) {
     return false;
   }
-  if (resp.size() < 3 || resp[0] != '3' || resp[1] != '3' || resp[2] != '4') {
-    error_ = "auth password rejected: " + resp;
+  if (!step(base64Encode(password), 235, "AUTH password")) {
     return false;
   }
-
-  // 发送 base64 密码
-  std::string b64Pass = base64Encode(password);
-  cmd = b64Pass + "\r\n";
-  if (::send(fd_, cmd.c_str(), cmd.size(), 0) < 0) {
-    error_ = "send password failed";
-    return false;
-  }
-
-  // 读取 235 响应
-  if (!readLine(resp, 10000)) {
-    error_ = "auth confirm timeout";
-    return false;
-  }
-  if (resp.size() < 3 || resp[0] != '2' || resp[1] != '3' || resp[2] != '5') {
-    error_ = "auth failed: " + resp;
-    return false;
-  }
-
   return true;
 }
 
 bool SmtpClient::sendMail(const std::string &message) {
   error_.clear();
-
-  // 从消息中提取发件人（简化：调用方需先设置 MAIL FROM）
-  // 这里直接用消息中的 From 头部
-  // 实际 SMTP 协议需要 MAIL FROM 命令
-  // 为简化实现，我们假设调用方已通过 login 后直接发 DATA
-  // 但 RFC 5321 要求 MAIL FROM -> RCPT TO -> DATA
-
-  // 解析 From 头部
-  std::string fromLine = "From: ";
-  size_t pos = message.find("From: ");
-  if (pos != std::string::npos) {
-    size_t end = message.find("\r\n", pos);
-    if (end != std::string::npos) {
-      fromLine = message.substr(pos + 6, end - pos - 6);
-      // 提取邮箱地址（尖括号内）
-      size_t lt = fromLine.find('<');
-      size_t gt = fromLine.find('>');
-      if (lt != std::string::npos && gt != std::string::npos) {
-        fromLine = fromLine.substr(lt + 1, gt - lt - 1);
-      }
-    }
-  }
-
-  // MAIL FROM
-  if (!sendCommand("MAIL FROM:<" + fromLine + ">", 250)) {
+  if (!sock_.isValid()) {
+    error_ = "not connected";
     return false;
   }
 
-  // 解析 To 头部，提取所有收件人
-  std::string toLine;
-  size_t toPos = message.find("To: ");
-  if (toPos != std::string::npos) {
-    size_t end = message.find("\r\n", toPos);
-    if (end != std::string::npos) {
-      toLine = message.substr(toPos + 4, end - toPos - 4);
-    }
+  std::vector<std::string> froms, rcpts;
+  extractEnvelopeHeaders(message, froms, rcpts);
+
+  if (froms.empty() || !isSafeMailAddress(froms.front())) {
+    error_ = "invalid or missing From address in message";
+    return false;
   }
 
-  // 提取尖括号内的邮箱地址
-  size_t start = 0;
-  while (start < toLine.size()) {
-    size_t lt = toLine.find('<', start);
-    if (lt == std::string::npos) {
-      break;
+  // 去重并过滤收件人
+  std::vector<std::string> validRcpts;
+  std::set<std::string> seen;
+  for (const auto &r : rcpts) {
+    if (isSafeMailAddress(r) && seen.insert(r).second) {
+      validRcpts.push_back(r);
     }
-    size_t gt = toLine.find('>', lt);
-    if (gt == std::string::npos) {
-      break;
-    }
-    std::string email = toLine.substr(lt + 1, gt - lt - 1);
+  }
+  if (validRcpts.empty()) {
+    error_ = "no valid recipient (To/Cc) address in message";
+    return false;
+  }
 
+  if (!sendCommand("MAIL FROM:<" + froms.front() + ">", 250)) {
+    return false;
+  }
+
+  for (const auto &email : validRcpts) {
     if (!sendCommand("RCPT TO:<" + email + ">", 250)) {
       return false;
     }
-    start = gt + 1;
   }
 
-  // DATA
   if (!sendCommand("DATA", 354)) {
     return false;
   }
 
-  // 发送消息内容
-  // SMTP DATA 结束标记：单独一行 "."
-  std::string data = message;
-  // 确保以 \r\n.\r\n 结尾
-  if (data.size() >= 2 && data[data.size() - 2] == '\r' &&
-      data[data.size() - 1] == '\n') {
-    data += ".\r\n";
-  } else {
-    data += "\r\n.\r\n";
-  }
-
-  if (::send(fd_, data.c_str(), data.size(), 0) < 0) {
-    error_ = "send data failed";
+  std::string data = dotStuff(normalizeCrlf(message));
+  int dataTimeout = timeoutMs_ > 30000 ? timeoutMs_ : 30000;
+  if (!writeRaw(data, dataTimeout)) {
+    error_ = "send data failed: " + error_;
     return false;
   }
 
-  // 读取 250 响应
   std::string resp;
-  if (!readLine(resp, 30000)) {
-    error_ = "data confirm timeout";
+  if (!readResponse(resp, dataTimeout)) {
+    error_ = "data confirm timeout: " + (error_.empty() ? "timeout" : error_);
     return false;
   }
-  if (resp.size() < 3 || resp[0] != '2' || resp[1] != '5' || resp[2] != '0') {
+  if (responseCode(resp) != 250) {
     error_ = "data rejected: " + resp;
     return false;
   }
@@ -347,109 +451,111 @@ bool SmtpClient::sendMail(const EmailMessage &message) {
   return sendMail(message.encode());
 }
 
-void SmtpClient::quit() { sendCommand("QUIT", 221); }
+void SmtpClient::quit() {
+  if (sock_.isValid()) {
+    // 尽力优雅退出，失败也强制关闭底层资源
+    sendCommand("QUIT", 221);
+  }
+  closeConnection();
+}
 
 const std::string &SmtpClient::error() const { return error_; }
 
-bool SmtpClient::sendCommand(const std::string &cmd, int expectedCode) {
-  std::string fullCmd = cmd + "\r\n";
-  if (::send(fd_, fullCmd.c_str(), fullCmd.size(), 0) < 0) {
-    error_ = "send failed: " + cmd;
+bool SmtpClient::sendCommand(const std::string &cmd, int expectedCode,
+                             std::string *fullResp) {
+  if (!sock_.isValid()) {
+    error_ = "not connected";
     return false;
   }
-
+  if (!writeRaw(cmd + "\r\n", timeoutMs_)) {
+    error_ = "send failed: " + cmd + " (" + error_ + ")";
+    return false;
+  }
   std::string resp;
-  if (!readLine(resp, 10000)) {
-    error_ = "timeout: " + cmd;
+  if (!readResponse(resp, timeoutMs_)) {
+    error_ = "response timeout or error for " + cmd +
+             (error_.empty() ? "" : (": " + error_));
     return false;
   }
-
-  if (resp.size() < 3 ||
-      resp[0] != static_cast<char>('0' + expectedCode / 100) ||
-      resp[1] != static_cast<char>('0' + (expectedCode / 10) % 10) ||
-      resp[2] != static_cast<char>('0' + expectedCode % 10)) {
+  if (fullResp) {
+    *fullResp = resp;
+  }
+  int code = responseCode(resp);
+  if (code != expectedCode && !(expectedCode == 250 && code == 251)) {
     error_ = "unexpected response to " + cmd + ": " + resp;
     return false;
   }
-
   return true;
 }
 
-bool SmtpClient::readLine(std::string &line, int /*timeoutMs*/) {
+bool SmtpClient::writeRaw(const std::string &data, int timeoutMs) {
+  std::string err;
+  bool ok = sendAll(sock_.fd(), ssl_, data.data(), data.size(), timeoutMs, err);
+  if (!ok) {
+    error_ = err;
+  }
+  return ok;
+}
+
+bool SmtpClient::readLine(std::string &line, int timeoutMs) {
   line.clear();
-  char buf[1024];
-  size_t totalLen = 0;
+  int timeout = (timeoutMs > 0) ? timeoutMs : timeoutMs_;
+  int64_t deadline = maildetail::steadyNowMs() + timeout;
 
-  while (totalLen < sizeof(buf) - 1) {
-    ssize_t n = ::recv(fd_, buf + totalLen, sizeof(buf) - 1 - totalLen, 0);
-    if (n <= 0) {
-      break;
-    }
-    totalLen += static_cast<size_t>(n);
-    buf[totalLen] = '\0';
-
-    // 查找 \r\n
-    char *crlf = std::strstr(buf, "\r\n");
-    if (crlf) {
-      line.assign(buf, crlf - buf);
-      // 移动剩余数据到开头
-      size_t remaining = totalLen - (crlf - buf) - 2;
-      if (remaining > 0) {
-        std::memmove(buf, crlf + 2, remaining);
-        totalLen = remaining;
-      } else {
-        totalLen = 0;
-      }
+  char buf[4096];
+  while (true) {
+    size_t pos = recvBuf_.find("\r\n");
+    if (pos != std::string::npos) {
+      line.assign(recvBuf_, 0, pos);
+      recvBuf_.erase(0, pos + 2);
       return true;
     }
+    // 单行长度上限保护（防止无限流撑爆内存）
+    if (recvBuf_.size() > 256 * 1024) {
+      error_ = "SMTP line too long";
+      return false;
+    }
+    int64_t remain = deadline - maildetail::steadyNowMs();
+    if (remain <= 0) {
+      error_ = "read line timeout";
+      return false;
+    }
+    std::string err;
+    int n = recvSome(sock_.fd(), ssl_, buf, sizeof(buf),
+                     static_cast<int>(remain), err);
+    if (n <= 0) {
+      error_ = err.empty() ? "connection closed by peer" : err;
+      return false;
+    }
+    recvBuf_.append(buf, static_cast<size_t>(n));
   }
-
-  return false;
 }
 
 bool SmtpClient::readResponse(std::string &response, int timeoutMs) {
   response.clear();
   std::string line;
   while (readLine(line, timeoutMs)) {
-    response += line + "\r\n";
-    // 单行响应（3 位数字后跟空格）或多行响应（3 位数字后跟 '-'）
-    if (line.size() >= 4 && std::isdigit(line[0]) && std::isdigit(line[1]) &&
-        std::isdigit(line[2])) {
-      if (line[3] == ' ' || line[3] == '\0') {
-        break;
+    if (!response.empty()) {
+      response.push_back('\n');
+    }
+    response += line;
+    if (responseCode(line) >= 0) {
+      // 第 4 个字符为 '-' 表示多行继续；空格或无第 4 字符表示最后一行
+      if (line.size() < 4 || line[3] != '-') {
+        return true;
       }
+    } else {
+      // 非标准数字前缀行：直接返回交由上层判错，避免死等
+      return true;
     }
   }
-  return !response.empty();
+  return false;
 }
 
 bool SmtpClient::sslHandshake() {
 #if defined(YYNET_HAVE_OPENSSL)
-  if (!sslCtx_) {
-    sslCtx_ = static_cast<void *>(SSL_CTX_new(TLS_client_method()));
-    if (!sslCtx_) {
-      error_ = "SSL_CTX_new failed";
-      return false;
-    }
-  }
-
-  ssl_ = static_cast<void *>(SSL_new(static_cast<SSL_CTX *>(sslCtx_)));
-  if (!ssl_) {
-    error_ = "SSL_new failed";
-    return false;
-  }
-
-  if (!SSL_set_fd(static_cast<SSL *>(ssl_), static_cast<int>(fd_))) {
-    error_ = "SSL_set_fd failed";
-    return false;
-  }
-
-  if (SSL_connect(static_cast<SSL *>(ssl_)) <= 0) {
-    error_ = "SSL_connect failed";
-    return false;
-  }
-
-  return true;
+  return maildetail::tlsHandshake(sslCtx_, ssl_, sock_.fd(), host_, timeoutMs_,
+                                  error_);
 #else
   error_ = "SSL not supported (OpenSSL not available)";
   return false;

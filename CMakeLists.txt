@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.14)
 project(
     yynet
     LANGUAGES CXX
-    VERSION 1.2.0
+    VERSION 1.2.1
     DESCRIPTION "Lightweight network primitives: socket / tcp / udp / epoll / websocket / uds / ping / sntp")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -20,8 +20,13 @@ option(YYNET_BUILD_DOC_PDF "Also generate PDF documentation (requires LaTeX)" OF
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/YyBuildEnv.cmake")
 yy_print_build_env(
-    PREFIX "[yynet]"
-    VARS   YYNET_BUILD_SHARED BUILD_DEMO BUILD_TESTS YYNET_USE_SELECT)
+    PREFIX
+    "[yynet]"
+    VARS
+    YYNET_BUILD_SHARED
+    BUILD_DEMO
+    BUILD_TESTS
+    YYNET_USE_SELECT)
 
 # ---- MSVC 编译选项 ----
 # 本工程源码统一为 UTF-8 无 BOM，且注释中含大量中文。MSVC 默认按系统 ANSI 代码页（本机为 936/GBK）解码源文件，会把中文注释里的字节误判成引号/反斜杠， 直接导致语法错误（常见表现为 "syntax

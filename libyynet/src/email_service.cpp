@@ -5,8 +5,8 @@
  * @brief   通用邮件服务实现
  * @file    email_service.cpp
  * @author  yongliang.wang (youyuanshanren@163.com)
- * @version 0.0.1
- * @date    2026-12-10
+ * @version 1.2.0
+ * @date    2026-12-31
  * **********************************************************************
  * @remarks
  ************************************************************************/
@@ -16,6 +16,10 @@
 #include "yynet/smtp_client.h"
 
 namespace yynet {
+
+EmailService::EmailService() = default;
+
+EmailService::~EmailService() { logout(); }
 
 void EmailService::setAccount(const std::string &smtpHost,
                               const std::string &imapHost, uint16_t smtpPort,
@@ -31,42 +35,36 @@ void EmailService::setAccount(const std::string &smtpHost,
 }
 
 bool EmailService::login() {
+  logout();
   error_.clear();
 
-  // SMTP 连接 + 认证
-  smtp_ = new SmtpClient(smtpHost_, smtpPort_, useSsl_);
-  if (!smtp_->connect()) {
-    error_ = "SMTP connect: " + smtp_->error();
-    delete smtp_;
-    smtp_ = nullptr;
+  // 使用 RAII 临时 unique_ptr，全部成功后再接管，异常/失败路径自动释放
+  auto smtp = std::make_unique<SmtpClient>(smtpHost_, smtpPort_, useSsl_);
+  if (!smtp->connect()) {
+    error_ = "SMTP connect: " + smtp->error();
     return false;
   }
-  if (!smtp_->login(username_, password_)) {
-    error_ = "SMTP login: " + smtp_->error();
-    delete smtp_;
-    smtp_ = nullptr;
+  if (!smtp->login(username_, password_)) {
+    error_ = "SMTP login: " + smtp->error();
+    smtp->quit();
     return false;
   }
 
-  // IMAP 连接 + 认证
-  imap_ = new ImapClient(imapHost_, imapPort_, useSsl_);
-  if (!imap_->connect()) {
-    error_ = "IMAP connect: " + imap_->error();
-    delete smtp_;
-    smtp_ = nullptr;
-    delete imap_;
-    imap_ = nullptr;
+  auto imap = std::make_unique<ImapClient>(imapHost_, imapPort_, useSsl_);
+  if (!imap->connect()) {
+    error_ = "IMAP connect: " + imap->error();
+    smtp->quit();
     return false;
   }
-  if (!imap_->login(username_, password_)) {
-    error_ = "IMAP login: " + imap_->error();
-    delete smtp_;
-    smtp_ = nullptr;
-    delete imap_;
-    imap_ = nullptr;
+  if (!imap->login(username_, password_)) {
+    error_ = "IMAP login: " + imap->error();
+    imap->logout();
+    smtp->quit();
     return false;
   }
 
+  smtp_ = std::move(smtp);
+  imap_ = std::move(imap);
   return true;
 }
 
@@ -127,20 +125,28 @@ bool EmailService::sendTextMail(const std::string &recipientEmail,
 
 bool EmailService::listInbox(std::vector<EmailSummary> &out) {
   error_.clear();
+  out.clear();
 
   if (!imap_) {
     error_ = "not logged in";
     return false;
   }
 
-  // 搜索所有邮件
+  // 确保已选择邮箱（SEARCH/FETCH 需要已选邮箱状态）
+  if (!imap_->selectMailbox("INBOX")) {
+    error_ = imap_->error();
+    return false;
+  }
+
   auto seqNums = imap_->searchAll();
+  if (!imap_->error().empty()) {
+    error_ = imap_->error();
+    return false;
+  }
   if (seqNums.empty()) {
-    out.clear();
     return true;
   }
 
-  // 获取摘要
   if (!imap_->fetchSummaries(seqNums, out)) {
     error_ = imap_->error();
     return false;
@@ -152,37 +158,62 @@ bool EmailService::listInbox(std::vector<EmailSummary> &out) {
 bool EmailService::searchBySubject(const std::string &keyword,
                                    std::vector<uint32_t> &out) {
   error_.clear();
+  out.clear();
 
   if (!imap_) {
     error_ = "not logged in";
     return false;
   }
 
+  if (!imap_->selectMailbox("INBOX")) {
+    error_ = imap_->error();
+    return false;
+  }
   out = imap_->searchBySubject(keyword);
+  if (!imap_->error().empty()) {
+    error_ = imap_->error();
+    out.clear();
+    return false;
+  }
   return true;
 }
 
 bool EmailService::searchByFrom(const std::string &keyword,
                                 std::vector<uint32_t> &out) {
   error_.clear();
+  out.clear();
 
   if (!imap_) {
     error_ = "not logged in";
     return false;
   }
 
+  if (!imap_->selectMailbox("INBOX")) {
+    error_ = imap_->error();
+    return false;
+  }
   out = imap_->searchByFrom(keyword);
+  if (!imap_->error().empty()) {
+    error_ = imap_->error();
+    out.clear();
+    return false;
+  }
   return true;
 }
 
 bool EmailService::readMail(uint32_t seqNum, std::string &out) {
   error_.clear();
+  out.clear();
 
   if (!imap_) {
     error_ = "not logged in";
     return false;
   }
 
+  if (!imap_->selectMailbox("INBOX")) {
+    error_ = imap_->error();
+    return false;
+  }
   if (!imap_->fetchMail(seqNum, out)) {
     error_ = imap_->error();
     return false;
@@ -210,13 +241,11 @@ bool EmailService::getMailboxStatus(uint32_t &total, uint32_t &recent) {
 void EmailService::logout() {
   if (smtp_) {
     smtp_->quit();
-    delete smtp_;
-    smtp_ = nullptr;
+    smtp_.reset();
   }
   if (imap_) {
     imap_->logout();
-    delete imap_;
-    imap_ = nullptr;
+    imap_.reset();
   }
 }
 

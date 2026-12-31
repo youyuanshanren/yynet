@@ -15,7 +15,9 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <sys/stat.h>
 #include <iostream>
 #include <set>
 #include <string>
@@ -109,6 +111,63 @@ static void testUnixSocket()
     client.close();
     server.close();
     yynettest::fdUnlink( path );
+
+    // ---- 3.11 不得无条件 unlink：已有普通文件不被误删 ----
+    section( "UnixSocket safe unlink" );
+    std::string plain = yynettest::tempPath( "yynet_plain_file.txt" );
+    {
+        FILE* f = fopen( plain.c_str(), "w" );
+        if ( f )
+        {
+            fputs( "keep me", f );
+            fclose( f );
+        }
+    }
+    UnixSocket s2;
+#if defined( _WIN32 )
+    // Windows AF_UNIX 要求 bind 前路径不存在，实现按设计先删除旧路径，
+    // 因此 listen 会成功且原文件被替换（3.11 的"不误删"语义仅适用于 POSIX）
+    check( "listen over plain file replaces it (win behavior)",
+           s2.listen( plain ) );
+    s2.close();
+    yynettest::fdUnlink( plain );
+#else
+    check( "listen on existing plain file fails",
+          !s2.listen( plain ) );
+    // 文件必须仍然存在且内容未被破坏
+    {
+        FILE* f = fopen( plain.c_str(), "r" );
+        bool kept = false;
+        if ( f )
+        {
+            char buf[ 16 ] = {};
+            kept = fgets( buf, sizeof( buf ), f ) != nullptr &&
+                   std::string( buf ) == "keep me";
+            fclose( f );
+        }
+        check( "plain file survived listen attempt", kept );
+    }
+    yynettest::fdUnlink( plain );
+#endif
+
+    // ---- 3.11 close 只清理自己创建的 socket 文件 ----
+    UnixSocket s3;
+    std::string own = yynettest::tempPath( "yynet_own.sock" );
+    yynettest::fdUnlink( own );
+    check( "own listen", s3.listen( own ) );
+    s3.close();
+    {
+        struct stat st {};
+        check( "own socket file removed on close",
+               stat( own.c_str(), &st ) != 0 );
+    }
+    yynettest::fdUnlink( own );
+
+    // ---- 3.11 超长路径 listen 失败（拒绝静默截断）----
+    UnixSocket s4;
+    std::string tooLong = yynettest::tempPath(
+        std::string( 200, 'L' ) );
+    check( "overlong path listen fails", !s4.listen( tooLong ) );
 }
 
 

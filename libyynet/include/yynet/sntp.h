@@ -14,8 +14,10 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,8 +39,10 @@ namespace yynet {
  *            if (auto t = sntp.query("ntp.aliyun.com")) {
  *                std::cout << t->utcMs << " rtt=" << t->rttMs << "ms\n";
  *            }
- *          可设置多个 server，自动选最优（RTT 最小 / 可用）的那个。
- *          同步阻塞，单次 query 超时默认 3s。
+ *          可设置多个 server，query(timeoutMs) 按列表顺序依次尝试，
+ *          返回第一个成功的服务器结果（全部失败返回 err）。
+ *          单次 query 超时默认 3s；回包经源地址、originate 时间戳、
+ *          LI / Stratum / Mode 严格校验（防伪造时间攻击）。
  ************************************************************************/
 class YYNET_API SntpClient {
   DELETE_COPY_MOVE(SntpClient)
@@ -46,10 +50,10 @@ class YYNET_API SntpClient {
 public:
   struct Result {
     bool ok{false};
-    int64_t utcMs{0};   // UTC 毫秒时间戳（服务器时间）
-    int64_t localMs{0}; // 收到时本机 steady_clock 毫秒
-    int rttMs{0};       // 往返（t4 - t1 - xmit - recv）
-    int offsetMs{0};    // 服务器 - 本机
+    int64_t utcMs{0};   // UTC 毫秒时间戳（服务器 transmit t3，Unix epoch）
+    int64_t localMs{0}; // 收到回包时本机时间（Unix epoch ms，t4）
+    int rttMs{0};       // 往返毫秒（steady_clock 实测，不受系统调时影响）
+    int offsetMs{0};    // 服务器 - 本机（epoch 配对计算）
     std::string server;
     int version{3};
     int stratum{0};
@@ -119,7 +123,9 @@ public:
    * **********************************************************************
    * @remarks
    ************************************************************************/
-  ~SntpClient() = default;
+  // 5.1：析构等待 queryAsync 在途线程完成（其先递减计数再调用回调），
+  // 保证 detached 线程不会访问已析构对象
+  ~SntpClient();
 
   /************************************************************************
    * @brief   设置 NTP 服务器列表
@@ -164,6 +170,19 @@ public:
   Result query(const std::string &server, int timeoutMs = 3000);
 
   /************************************************************************
+   * @brief   向指定服务器与端口同步查询时间
+   * @param   server NTP 服务器地址
+   * @param   port NTP/UDP 端口，标准为 123（可指向本地测试服务器）
+   * @param   timeoutMs 查询超时，默认 3000 毫秒
+   * @return  查询结果，失败时 Result 的 ok 为 false
+   * **********************************************************************
+   * @remarks
+   * 同步阻塞调用；port 参数主要用于本地假 NTP 服务器的离线单测。
+   ************************************************************************/
+  Result queryAt(const std::string &server, uint16_t port,
+                 int timeoutMs = 3000);
+
+  /************************************************************************
    * @brief   异步查询服务器列表时间，不阻塞当前线程
    * @param   cb 完成后触发的回调，在内部工作线程上执行
    * @param   timeoutMs 单次查询超时，默认 3000 毫秒
@@ -189,10 +208,11 @@ public:
   /************************************************************************
    * @brief   计算校正后的当前时间
    * @param   r 一次 SNTP 查询的结果
-   * @return  本机时间加上 offset 后的毫秒时间戳
+   * @return  当前本机时间 + 查询所得 offset 后的毫秒时间戳
    * **********************************************************************
    * @remarks
-   * 已计入 RTT/offset，可用于多机对时。
+   * 随当前时间推进（基于调用时刻的 system_clock 推算，而非静态的
+   * 收包时刻），可用于多机对时。
    ************************************************************************/
   static int64_t adjustedNowMs(const Result &r);
 
@@ -213,6 +233,12 @@ public:
 
 private:
   std::vector<std::string> servers_;
+
+  // 5.1：queryAsync 在途计数守卫（异步线程先递减再回调，回调内 delete this
+  // 安全）
+  std::mutex asyncMu_;
+  std::condition_variable asyncCv_;
+  int asyncInFlight_{0};
 };
 
 } // namespace yynet

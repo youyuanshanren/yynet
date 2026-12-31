@@ -35,12 +35,15 @@ namespace yynet {
  * **********************************************************************
  * @remarks
  *          - 帧解析（FIN / opcode / mask / payload）
- *          - 握手（HTTP GET / Upgrade）
+ *          - 分片消息（FIN=0 + Continuation）重组
+ *          - 握手（HTTP GET / Upgrade），客户端校验 Sec-WebSocket-Accept，
+ *            服务端校验 GET / Version: 13 / Upgrade / Connection 头
  *          - 支持 ping/pong
- *          - 文本 / 二进制消息
+ *          - 文本 / 二进制消息（客户端发送帧按 RFC 6455 §5.1 强制掩码）
+ *          - 握手头 16KB 上限与握手超时；最大消息大小可配置（默认 16MB）
  *          不支持：
- *          - 分片（所有帧都是 FIN=1）
- *          - 压缩
+ *          - wss://（无 TLS 层）
+ *          - 扩展（permessage-deflate 等压缩扩展，RSV 位非 0 即拒绝）
  *          - 子协议协商（只回一个 Sec-WebSocket-Protocol）
  *          通过 WsServer / WsClient 两个类暴露：
  *            auto srv = yynet::WsServer(loop);
@@ -65,6 +68,17 @@ public:
   using MessageCallback =
       std::function<void(WsConnection::Ptr, Opcode, const std::string &)>;
   using CloseCallback = std::function<void(WsConnection::Ptr)>;
+  using HandshakeCallback = std::function<void(WsConnection::Ptr)>;
+
+  /************************************************************************
+   * @brief   默认最大消息（帧或分片重组后消息）大小：16MB
+   * **********************************************************************
+   * @remarks
+   *          超过上限的帧/消息按 RFC 6455 以 1009（Message Too Big）拒绝。
+   *          防止恶意 64 位帧长度字段触发超大内存分配（std::bad_alloc /
+   *          length_error 未捕获异常终止进程）。
+   ************************************************************************/
+  static constexpr size_t kDefaultMaxMessageSize = 16 * 1024 * 1024;
 
   /************************************************************************
    * @brief   基于一个 TCP 连接构造 WebSocket 连接
@@ -115,6 +129,36 @@ public:
       closeCbs_.push_back(std::move(cb));
     }
   }
+
+  /************************************************************************
+   * @brief   设置握手成功（HTTP Upgrade 完成）后触发的一次性回调
+   * @param   cb 握手成功回调函数
+   * **********************************************************************
+   * @remarks
+   *          服务端在发送 101 之后、客户端在校验 Sec-WebSocket-Accept
+   *          通过之后触发；此前不会触发任何消息回调。
+   ************************************************************************/
+  void setHandshakeCallback(HandshakeCallback cb) {
+    handshakeCb_ = std::move(cb);
+  }
+
+  /************************************************************************
+   * @brief   设置最大消息（帧或分片重组后消息）大小上限
+   * @param   bytes 上限字节数；0 表示不限制
+   * **********************************************************************
+   * @remarks
+   *          超过上限时发送 Close(1009) 并断开连接，不会进行大内存分配。
+   ************************************************************************/
+  void setMaxMessageSize(size_t bytes) { maxMessageSize_ = bytes; }
+
+  /************************************************************************
+   * @brief   通知 WebSocket 连接：底层 TCP 已断开
+   * **********************************************************************
+   * @remarks
+   *          由 WsServer / WsClient 在 TcpConnection 关闭回调中调用，
+   *          用于触发本连接的 closeCbs_（幂等，只触发一次）。
+   ************************************************************************/
+  void handleTcpClosed();
 
   // ---- 握手 ----
 
@@ -247,18 +291,88 @@ private:
    * @return  返回编码后的帧字节串
    * **********************************************************************
    * @remarks
-   * 客户端发给服务端时使用。
+   * 客户端发给服务端时使用（RFC 6455 §5.1 客户端必须掩码）。
    ************************************************************************/
   static std::string encodeFrameMasked_(Opcode op, const std::string &payload);
+
+  /************************************************************************
+   * @brief   解析握手缓冲区中的完整帧并分发（消息回调 / 自动 Pong /
+   *          Close 处理 / 协议错误断开）
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void processFrames_();
+
+  /************************************************************************
+   * @brief   解析 Close 帧载荷：2 字节大端状态码 + UTF-8 reason
+   * @param   payload Close 帧载荷
+   * @param   code 输出解析出的状态码（空载荷视为 1000）
+   * @param   reason 输出关闭原因
+   * @return  true 表示载荷合法；false 表示违规（载荷 1 字节、状态码非法、
+   *          reason 非 UTF-8 等），调用方应以 1002/1007 断开
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  static bool parseClosePayload_(const std::string &payload, uint16_t &code,
+                                 std::string &reason);
+
+  /************************************************************************
+   * @brief   按连接角色编码并经底层 TCP 发送一帧
+   * @param   op 帧操作码
+   * @param   payload 帧载荷
+   * **********************************************************************
+   * @remarks
+   *          客户端角色（clientMode_）发送的帧带掩码（RFC 6455 §5.1），
+   *          服务端角色发送的帧不带掩码。
+   ************************************************************************/
+  void sendFrame_(Opcode op, const std::string &payload);
+
+  /************************************************************************
+   * @brief   触发一次所有已注册的 close 回调（持 self 防回调内 erase 后 UAF）
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void fireCloseCallbacks_();
+
+  /************************************************************************
+   * @brief   终止连接：回 Close 帧、触发 close 回调并关闭底层 TCP（幂等）
+   * @param   code 关闭状态码
+   * @param   reason 关闭原因
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void terminate_(uint16_t code, const std::string &reason = "");
+
+  /************************************************************************
+   * @brief   握手失败处理：服务端回 HTTP 400 后关闭连接（幂等）
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void failHandshake_();
 
   // 内部消息缓冲（握手未完成前先收着）
   TcpConnection::Ptr tcp_;
   bool handshaked_{false};
   bool clientMode_{false};
+  bool closed_{false};
   Buffer handshakeBuf_;
+
+  // 客户端握手的 Sec-WebSocket-Key，用于校验服务端 Sec-WebSocket-Accept
+  std::string wsKey_;
+  size_t maxMessageSize_{kDefaultMaxMessageSize};
+
+  // 帧解析状态：协议错误（延迟到 processFrames_ 统一处理，避免解析中回调）
+  bool parseError_{false};
+  uint16_t parseErrorCode_{1002};
+
+  // 分片消息重组状态（RFC 6455 §5.4）
+  bool fragActive_{false};
+  Opcode fragOpcode_{Opcode::Continuation};
+  std::string fragPayload_;
 
   MessageCallback msgCb_;
   std::vector<CloseCallback> closeCbs_;
+  HandshakeCallback handshakeCb_;
 };
 
 /************************************************************************
@@ -328,8 +442,20 @@ public:
    * @param   cb 连接建立回调函数
    * **********************************************************************
    * @remarks
+   *          仅在 HTTP Upgrade 握手完成后触发；此时发送 WebSocket 帧
+   *          不会污染握手字节流。
    ************************************************************************/
   void setConnectionCallback(ConnectionCallback cb) { connCb_ = std::move(cb); }
+
+  /************************************************************************
+   * @brief   设置之后新建连接的最大消息大小上限
+   * @param   bytes 上限字节数；0 表示不限制
+   * **********************************************************************
+   * @remarks
+   *          只影响设置之后 accept 的连接（见
+   * WsConnection::setMaxMessageSize）。
+   ************************************************************************/
+  void setMaxMessageSize(size_t bytes) { maxMessageSize_ = bytes; }
 
   /************************************************************************
    * @brief   设置收到消息时触发的回调
@@ -353,6 +479,9 @@ private:
 
   ConnectionCallback connCb_;
   MessageCallback msgCb_;
+
+  // 之后新建连接的最大消息大小上限
+  size_t maxMessageSize_{WsConnection::kDefaultMaxMessageSize};
 
   // 持有已升级的连接，避免 WsConnection 提前析构导致回调悬空
   mutable std::mutex mtx_;
@@ -419,10 +548,21 @@ public:
    * @param   cb 连接成功回调函数
    * **********************************************************************
    * @remarks
+   *          在客户端校验服务端 101 响应（含 Sec-WebSocket-Accept）通过
+   *          之后才触发；此前发送 WebSocket 帧会被丢弃。
    ************************************************************************/
   void setConnectedCallback(ConnectedCallback cb) {
     connectedCb_ = std::move(cb);
   }
+
+  /************************************************************************
+   * @brief   设置之后新建连接的最大消息大小上限
+   * @param   bytes 上限字节数；0 表示不限制
+   * **********************************************************************
+   * @remarks
+   *          只影响设置之后建立的连接（见 WsConnection::setMaxMessageSize）。
+   ************************************************************************/
+  void setMaxMessageSize(size_t bytes) { maxMessageSize_ = bytes; }
 
   /************************************************************************
    * @brief   设置收到消息时触发的回调
@@ -446,6 +586,9 @@ private:
 
   ConnectedCallback connectedCb_;
   MessageCallback msgCb_;
+
+  // 之后新建连接的最大消息大小上限
+  size_t maxMessageSize_{WsConnection::kDefaultMaxMessageSize};
 
   WsConnection::Ptr ws_;
   std::string lastPath_{"/"};

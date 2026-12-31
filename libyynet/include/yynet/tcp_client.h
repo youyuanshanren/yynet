@@ -13,10 +13,12 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "yynet/epoll_loop.h"
 #include "yynet/event_loop.h"
@@ -92,6 +94,17 @@ public:
   void disconnect();
 
   /************************************************************************
+   * @brief   设置非阻塞建连的超时时间
+   * @param   timeoutMs 建连超时，单位毫秒；0 或负数表示不限制
+   * **********************************************************************
+   * @remarks
+   *          默认 5000ms。超时后取消本次建连（注销 fd 并关闭 socket），
+   *          开启自动重连时按间隔重试，避免 SYN 黑洞导致永久
+   *         停留在 connecting 状态。
+   ************************************************************************/
+  void setConnectTimeout(int timeoutMs) { connectTimeoutMs_ = timeoutMs; }
+
+  /************************************************************************
    * @brief   设置连接建立成功时触发的回调
    * @param   cb 连接建立回调，参数为 TcpConnection::Ptr
    * **********************************************************************
@@ -142,28 +155,63 @@ private:
    * @brief   处理非阻塞 connect 完成事件，确认连接结果并建立 TcpConnection
    * **********************************************************************
    * @remarks
-   * 通过 SO_ERROR 检查连接结果，成功后移交 fd 创建 TcpConnection、调用 start
-   * 并触发连接回调
-   * 连接失败时关闭 socket，开启自动重连时安排重试
+   *          仅在 connecting_ 为真时处理（同一批事件里 onError 先判定
+   *          失败后，随后的 onWrite 不再误判成功）。
+   *          通过 SO_ERROR 检查连接结果，成功后移交 fd 创建 TcpConnection、
+   *          调用 start 并触发连接回调。
+   *          连接失败或 fd 已失效时关闭 socket，开启自动重连时安排重试。
    ************************************************************************/
   void handleConnect();
+
+  /************************************************************************
+   * @brief   建连失败路径：清理 fd/定时器，开启自动重连时安排重试
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void handleConnectFail_();
+
+  /************************************************************************
+   * @brief   清理旧连接与旧 socket（重复 connect 前调用）
+   * **********************************************************************
+   * @remarks
+   *          注销旧 fd 的事件监听、关闭旧 socket、关闭旧 TcpConnection，
+   *          并取消建连超时定时器，避免重复 connect 泄漏 fd 与 handler。
+   ************************************************************************/
+  void cleanupConnection_();
 
   /************************************************************************
    * @brief   在事件循环上按设定间隔安排一次自动重连
    * **********************************************************************
    * @remarks
-   * 通过事件循环的定时器接口实现（EpollLoop / PollLoop 均支持），
-   * 到期后使用保存的对端地址重新发起 connect
+   *          通过事件循环的定时器接口实现（EpollLoop / PollLoop 均支持）。
+   *          保存过主机名时重连会重新解析域名（connect(ip, port) 路径），
+   *          否则使用已解析的对端地址重新发起 connect。
    ************************************************************************/
   void scheduleReconnect_();
+
+  /************************************************************************
+   * @brief   取消建连超时定时器
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void cancelConnectTimer_();
 
   EventLoopBase *loop_;
   SocketAddress peer_;
   Socket sock_;
-  bool connecting_{false};
-  bool connected_{false};
-  bool reconnect_{true};
+  std::atomic<bool> connecting_{false};
+  std::atomic<bool> connected_{false};
+  std::atomic<bool> reconnect_{true};
   int reconnectIntervalMs_{3000};
+  int connectTimeoutMs_{5000};
+
+  // 域名连接：保存原始主机名与端口，重连时重新解析
+  std::string host_;
+  int hostPort_{0};
+
+  // 存活标记：事件回调在 removeHandler 异步生效前仍可能被派发，
+  // 回调入口先检查 weak_ptr 是否过期，避免访问已析构对象（UAF）。
+  std::shared_ptr<int> alive_{std::make_shared<int>(0)};
 
   ConnectionCallback connectionCb_;
 
@@ -171,6 +219,7 @@ private:
   TcpConnection::Ptr conn_;
 
   EventLoopBase::TimerId retryTimer_{0};
+  EventLoopBase::TimerId connectTimer_{0};
 };
 
 } // namespace yynet

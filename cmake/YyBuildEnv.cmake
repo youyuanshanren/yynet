@@ -1,30 +1,19 @@
 # ======================================================================
 # YyBuildEnv.cmake — 配置期打印当前构建环境
 #
-# 打印内容：目标平台（Linux/Windows/QNX/Android/macOS…）、架构
-# （x86/x64/arm/arm64/riscv…）、位宽（32/64-bit）、主机平台、是否
-# 交叉编译、C/C++ 编译器名称+版本+路径、compiler target/frontend、
-# C++ 标准与扩展、C++ 运行库（libstdc++/libc++）、链接器、生成器、
-# 构建类型、C/C++ flags、LTO/sanitizer、Android ABI/API/STL、
-# QNX 工具链变体、Windows MSVC/MinGW 信息、CMake 版本与目录等。
+# 打印内容：目标平台（Linux/Windows/QNX/Android/macOS…）、架构 （x86/x64/arm/arm64/riscv…）、位宽（32/64-bit）、主机平台、是否 交叉编译、C/C++
+# 编译器名称+版本+路径、compiler target/frontend、 C++ 标准与扩展、C++ 运行库（libstdc++/libc++）、链接器、生成器、 构建类型、C/C++
+# flags、LTO/sanitizer、Android ABI/API/STL、 QNX 工具链变体、Windows MSVC/MinGW 信息、CMake 版本与目录等。
 #
-# 用法（各模块顶层 CMakeLists.txt，必须在 project() 之后调用）：
-#   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/YyBuildEnv.cmake)
-#   yy_print_build_env(
-#       PREFIX "[yyco]"                                   # 行前缀，默认 [yy]
-#       TITLE  "yyco 1.2.0"                               # 标题，默认 project 名+版本
-#       VARS   YYCO_BUILD_SHARED YYCO_BUILD_DEMO          # 额外打印的变量
-#       OUTPUT_FILE "build_env.txt")                      # 可选：同时落盘
+# 用法（各模块顶层 CMakeLists.txt，必须在 project() 之后调用）： include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/YyBuildEnv.cmake)
+# yy_print_build_env( PREFIX "[yyco]"                                   # 行前缀，默认 [yy] TITLE  "yyco 1.2.0" # 标题，默认
+# project 名+版本 VARS   YYCO_BUILD_SHARED YYCO_BUILD_DEMO          # 额外打印的变量 OUTPUT_FILE "build_env.txt") # 可选：同时落盘
 #
-# VARS 元素可以是变量名（读取其当前值），也可以是 "NAME=VALUE"。
-# OUTPUT_FILE 为相对路径时按 CMAKE_BINARY_DIR 解析。
+# VARS 元素可以是变量名（读取其当前值），也可以是 "NAME=VALUE"。 OUTPUT_FILE 为相对路径时按 CMAKE_BINARY_DIR 解析。
 #
-# 静默开关：cmake -DYY_BUILD_ENV_QUIET=ON ... 关闭终端打印
-#           （若同时给了 OUTPUT_FILE，文件仍会写出）。
+# 静默开关：cmake -DYY_BUILD_ENV_QUIET=ON ... 关闭终端打印 （若同时给了 OUTPUT_FILE，文件仍会写出）。
 #
-# 说明：纯配置期打印，不生成代码、不改动任何目标、不强制变量。
-#       四库各持有一份内容完全相同的副本（与 YyBuildInfo.cmake 的
-#       分发方式一致）；重复 include 时通过 COMMAND 检查避免重定义。
+# 说明：纯配置期打印，不生成代码、不改动任何目标、不强制变量。 四库各持有一份内容完全相同的副本（与 YyBuildInfo.cmake 的 分发方式一致）；重复 include 时通过 COMMAND 检查避免重定义。
 # ======================================================================
 
 # 平台名归一化：输出 Android / QNX / Windows / Linux / macOS / iOS 等
@@ -51,12 +40,13 @@ if(NOT COMMAND _yybe_detect_platform)
         else()
             set(_p "Unknown")
         endif()
-        set(${out} "${_p}" PARENT_SCOPE)
+        set(${out}
+            "${_p}"
+            PARENT_SCOPE)
     endfunction()
 endif()
 
-# 架构名归一化：把 x86_64/AMD64/aarch64le/arm64-v8a 等归并为 x64/x86/
-# arm64/arm/riscv64/ppc64/mips/s390x，未知值原样返回。
+# 架构名归一化：把 x86_64/AMD64/aarch64le/arm64-v8a 等归并为 x64/x86/ arm64/arm/riscv64/ppc64/mips/s390x，未知值原样返回。
 if(NOT COMMAND _yybe_normalize_arch)
     function(_yybe_normalize_arch out raw)
         string(TOLOWER "${raw}" _lo)
@@ -88,7 +78,9 @@ if(NOT COMMAND _yybe_normalize_arch)
         else()
             set(_arch "unknown")
         endif()
-        set(${out} "${_arch}" PARENT_SCOPE)
+        set(${out}
+            "${_arch}"
+            PARENT_SCOPE)
     endfunction()
 endif()
 
@@ -121,12 +113,13 @@ if(NOT COMMAND _yybe_compiler_desc)
         if(_path)
             string(APPEND _desc " [${_path}]")
         endif()
-        set(${out} "${_desc}" PARENT_SCOPE)
+        set(${out}
+            "${_desc}"
+            PARENT_SCOPE)
     endfunction()
 endif()
 
-# 行输出：终端 message(STATUS) + 内存累积（供 OUTPUT_FILE 使用）
-# 宏而非函数：_prefix / _yybe_out 取自调用者（yy_print_build_env）作用域。
+# 行输出：终端 message(STATUS) + 内存累积（供 OUTPUT_FILE 使用） 宏而非函数：_prefix / _yybe_out 取自调用者（yy_print_build_env）作用域。
 if(NOT COMMAND _yybe_emit)
     macro(_yybe_emit _text)
         if(NOT YY_BUILD_ENV_QUIET)
@@ -182,8 +175,8 @@ if(NOT COMMAND yy_print_build_env)
             endif()
         endif()
         if(NOT _arch)
-            # MSVC 的 CMAKE_SYSTEM_PROCESSOR 可能反映 host 而非目标（旧 CMake /
-            # VS Win32 平台），优先用 CMAKE_CXX_COMPILER_ARCHITECTURE_ID。
+            # MSVC 的 CMAKE_SYSTEM_PROCESSOR 可能反映 host 而非目标（旧 CMake / VS Win32 平台），优先用
+            # CMAKE_CXX_COMPILER_ARCHITECTURE_ID。
             set(_arch_src "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
             if(NOT _arch_src)
                 set(_arch_src "${CMAKE_SYSTEM_PROCESSOR}")
@@ -211,8 +204,7 @@ if(NOT COMMAND yy_print_build_env)
         if(NOT _sz_ptr)
             set(_sz_ptr "?")
         endif()
-        # CMake 只内置 CMAKE_SIZEOF_VOID_P；int/long 按目标 ABI 推断：
-        # Windows 为 LLP64（long=4），其余平台 64 位 LP64 / 32 位 ILP32。
+        # CMake 只内置 CMAKE_SIZEOF_VOID_P；int/long 按目标 ABI 推断： Windows 为 LLP64（long=4），其余平台 64 位 LP64 / 32 位 ILP32。
         set(_sz_int "4")
         if(WIN32)
             set(_sz_long "4")
@@ -237,13 +229,17 @@ if(NOT COMMAND yy_print_build_env)
         endif()
         _yybe_emit("platform     : ${_platform} (${_arch}, ${_bits}-bit)")
         _yybe_emit("system       : ${CMAKE_SYSTEM_NAME} ${_sys_ver} [${CMAKE_SYSTEM}]")
-        _yybe_emit("arch         : ${_arch} (processor=${_raw_proc}; void*=${_sz_ptr}B int=${_sz_int}B long=${_sz_long}B)")
-        _yybe_emit("host         : ${CMAKE_HOST_SYSTEM_NAME} ${CMAKE_HOST_SYSTEM_VERSION} (${CMAKE_HOST_SYSTEM_PROCESSOR} -> ${_host_arch})")
+        _yybe_emit(
+            "arch         : ${_arch} (processor=${_raw_proc}; void*=${_sz_ptr}B int=${_sz_int}B long=${_sz_long}B)")
+        _yybe_emit(
+            "host         : ${CMAKE_HOST_SYSTEM_NAME} ${CMAKE_HOST_SYSTEM_VERSION} (${CMAKE_HOST_SYSTEM_PROCESSOR} -> ${_host_arch})"
+        )
         _yybe_emit("cross-compile: ${_cross}")
 
         # ---- 编译器 ----
         if(CMAKE_CXX_COMPILER_ID)
-            _yybe_compiler_desc(_cxx_desc "${CMAKE_CXX_COMPILER_ID}" "${CMAKE_CXX_COMPILER_VERSION}" "${CMAKE_CXX_COMPILER}")
+            _yybe_compiler_desc(_cxx_desc "${CMAKE_CXX_COMPILER_ID}" "${CMAKE_CXX_COMPILER_VERSION}"
+                                "${CMAKE_CXX_COMPILER}")
             _yybe_emit("C++ compiler : ${_cxx_desc}")
         else()
             _yybe_emit("C++ compiler : (not enabled / unknown)")

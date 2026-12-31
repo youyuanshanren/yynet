@@ -15,8 +15,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -97,8 +99,9 @@ public:
    * @return  true 表示初始化成功，false 表示所有可用模式均失败
    * **********************************************************************
    * @remarks
-   * auto 模式下会依次探测 RAW 与 DGRAM 能力
-   * 可多次调用，每次会重置 socket。
+   * auto 模式下会依次探测 RAW 与 DGRAM 能力。
+   * 可重复调用：每次会先关闭旧 socket fd 再重建，不会泄漏（6.4）。
+   * 当前不支持 IPv6（ICMPv6），IPv6 目标解析会失败。
    ************************************************************************/
   bool init();
 
@@ -235,6 +238,9 @@ private:
    * **********************************************************************
    * @remarks
    * 无 CAP_NET_RAW 时的回退方案。
+   * 目标先经严格字符集校验（6.1），包含 shell 元字符或以 '-' 开头的
+   * 目标直接返回 "invalid target"；POSIX 下用 fork+execvp 数组传参
+   * 不经过 shell，并带超时强杀（SIGKILL + waitpid）。
    ************************************************************************/
   Result pingOnceSubprocess_(const std::string &target, int timeoutMs);
 
@@ -250,6 +256,14 @@ private:
   bool inited_{false};
 
   std::atomic<bool> running_{false};
+  std::mutex sockMu_; // 6.3：串行化 RAW/DGRAM socket 收发与序号（同实例）
+
+  // 5.1：pingOnceAsync 在途计数守卫。异步线程先递减计数再调用回调，
+  // 析构等待归零，保证 detached 线程不会访问已析构对象（回调内 delete this
+  // 也安全）。
+  std::mutex asyncMu_;
+  std::condition_variable asyncCv_;
+  int asyncInFlight_{0};
   uint16_t nextSeq_{0};
   uint16_t ident_{0};
 

@@ -120,15 +120,28 @@ private:
    * TcpConnection
    * **********************************************************************
    * @remarks
-   * 一直 accept 到 EAGAIN 为止
-   * 新连接加入集合、注册关闭时自动移除的回调，start 后再触发连接回调
+   *          一直 accept 到 EAGAIN 为止；非 EAGAIN 错误（含 EMFILE、
+   *          回调里 stop() 后 fd 已关的 EBADF）退出循环，避免忙等死循环。
+   *          新连接加入集合、注册关闭时自动移除的回调，start 后再触发
+   *          连接回调。对象在本轮回调中被销毁时通过 alive 存活标记退出。
    ************************************************************************/
-  void handleAccept();
+  void handleAccept(const std::weak_ptr<int> &alive);
+
+  /************************************************************************
+   * @brief   处理监听 socket 的可读事件入口，先检查对象是否存活
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void handleAcceptEntry(const std::weak_ptr<int> &alive);
 
   EventLoopBase *loop_;
   Socket listenFd_;
   SocketAddress local_;
   bool listening_{false};
+
+  // 存活标记：removeHandler 异步生效前，事件循环仍可能派发本对象的
+  // 回调；回调入口检查 weak_ptr 过期与否，避免访问已析构对象（UAF，3.8）。
+  std::shared_ptr<int> alive_{std::make_shared<int>(0)};
 
   ConnectionCallback connectionCb_;
 

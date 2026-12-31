@@ -13,8 +13,10 @@
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "yynet/buffer.h"
@@ -112,6 +114,27 @@ public:
     writeDoneCb_ = std::move(cb);
   }
 
+  /************************************************************************
+   * @brief   设置输出缓冲区高水位上限
+   * @param   bytes 输出缓冲区待发送数据的上限，单位字节；0 表示不限制
+   * **********************************************************************
+   * @remarks
+   *          默认 0（不限制）。开启后若 send 时尚未写出的数据超过上限，
+   *          说明对端消费过慢（背压），将按错误处理并关闭连接，
+   *          避免 slow consumer 导致内存无限增长。
+   ************************************************************************/
+  void setOutputHighWaterMark(size_t bytes) { outputHighWaterMark_ = bytes; }
+
+  /************************************************************************
+   * @brief   设置输入缓冲区高水位上限
+   * @param   bytes 输入缓冲区未消费数据的上限，单位字节；0 表示不限制
+   * **********************************************************************
+   * @remarks
+   *          默认 0（不限制）。开启后若一轮读取结束仍未消费的数据超过
+   *          上限，会先把已读数据投递给消息回调，然后关闭连接。
+   ************************************************************************/
+  void setInputHighWaterMark(size_t bytes) { inputHighWaterMark_ = bytes; }
+
   // ---- 启动（在 loop 里注册可读）----
 
   /************************************************************************
@@ -187,12 +210,25 @@ public:
   const SocketAddress &peerAddress() const { return peer_; }
 
   /************************************************************************
+   * @brief   获取连接的本地地址（getsockname 结果）
+   * @return  返回本地 SocketAddress；获取失败或未连接时返回无效地址
+   * **********************************************************************
+   * @remarks
+   *          监听端口绑定为 0 时（服务端 accept 产生的连接），可通过
+   *          该接口得到内核实际分配的端口。
+   ************************************************************************/
+  SocketAddress localAddress() const;
+
+  /************************************************************************
    * @brief   查询连接是否处于已连接状态
    * @return  true 表示连接有效；false 表示未连接或已关闭
    * **********************************************************************
    * @remarks
+   *          connected_ 为原子变量，可安全地从任意线程调用。
    ************************************************************************/
-  bool isConnected() const { return connected_; }
+  bool isConnected() const {
+    return connected_.load(std::memory_order_relaxed);
+  }
 
   /************************************************************************
    * @brief   获取存放接收数据的输入缓冲区
@@ -215,7 +251,9 @@ private:
    * @brief   处理可读事件，循环读取 socket 数据追加到输入缓冲区并触发消息回调
    * **********************************************************************
    * @remarks
-   * 读到 0 字节视为对端关闭并转入关闭处理，其他错误转入错误处理
+   *          读到 0 字节表示对端关闭写方向：先投递本轮已读入缓冲的
+   *          尾部数据（FIN 前的最后一个分片），再转入关闭处理，
+   *          避免丢尾包；其他错误转入错误处理。
    ************************************************************************/
   void handleRead();
 
@@ -261,10 +299,17 @@ private:
   Socket socket_;
   SocketAddress peer_;
   EventLoopBase *loop_;
-  bool connected_{false};
+  std::atomic<bool> connected_{false};
 
+  // bufMtx_ 保护 outputBuf_ 与 writingEnabled_：send 可从任意线程调用，
+  // 而 handleWrite 在 loop 线程运行，需互斥访问发送缓冲。
+  // inputBuf_ 仅在 loop 线程读写。
+  std::mutex bufMtx_;
   Buffer inputBuf_;
   Buffer outputBuf_;
+
+  size_t outputHighWaterMark_{0}; // 0 = 不限制
+  size_t inputHighWaterMark_{0};  // 0 = 不限制
 
   MessageCallback messageCb_;
   std::vector<CloseCallback> closeCbs_;

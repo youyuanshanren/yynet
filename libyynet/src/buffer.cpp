@@ -55,8 +55,27 @@ void Buffer::append(const void *data, size_t len) {
   if (!data || len == 0) {
     return;
   }
+
+  const char *src = static_cast<const char *>(data);
+  std::vector<char> tmp;
+  // 自追加检测（3.9）：源指针落在自身缓冲区内时，makeSpace_ 的搬移或
+  // 扩容会让源指针失效，必须先把源数据拷贝到临时存储
+  if (src >= buf_.data() && src < buf_.data() + buf_.size()) {
+    // 源位置到写索引之间才是有效数据，超出部分没有意义，按此截断
+    size_t avail = src < buf_.data() + writerIndex_
+                       ? static_cast<size_t>((buf_.data() + writerIndex_) - src)
+                       : 0;
+    size_t copyLen = std::min(len, avail);
+    tmp.assign(src, src + copyLen);
+    len = copyLen;
+    if (len == 0) {
+      return;
+    }
+    src = tmp.data();
+  }
+
   makeSpace_(len);
-  std::memcpy(writable(), data, len);
+  std::memcpy(writable(), src, len);
   writerIndex_ += len;
 }
 

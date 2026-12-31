@@ -239,4 +239,25 @@ bool Socket::isInterrupted(int err) {
 #endif
 }
 
+int Socket::defaultSendFlags() {
+#if defined(_WIN32)
+  return 0; // Windows 写已关闭 socket 不产生 SIGPIPE
+#elif defined(MSG_NOSIGNAL)
+  return MSG_NOSIGNAL; // Linux/QNX：防 SIGPIPE
+#else
+  return 0; // macOS 等走 setNoSigpipe(SO_NOSIGPIPE)
+#endif
+}
+
+bool Socket::setNoSigpipe(FdType fd) {
+#if defined(SO_NOSIGPIPE)
+  int v = 1;
+  return ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE,
+                      reinterpret_cast<const char *>(&v), sizeof(v)) == 0;
+#else
+  (void)fd;
+  return true;
+#endif
+}
+
 } // namespace yynet

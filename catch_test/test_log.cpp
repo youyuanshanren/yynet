@@ -14,7 +14,9 @@
 
 #include <catch.hpp>
 
+#include <atomic>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "yynet/log.h"
@@ -129,4 +131,84 @@ TEST_CASE( "logLevelChar 返回正确单字符", "[log]" )
     REQUIRE( std::string( logLevelChar( LogLevel::Info ) ) == "I" );
     REQUIRE( std::string( logLevelChar( LogLevel::Debug ) ) == "D" );
     REQUIRE( std::string( logLevelChar( LogLevel::Trace ) ) == "T" );
+}
+
+TEST_CASE( "sink 内递归打日志不死锁不无限递归", "[log]" )
+{
+    // 7.14：sink 在锁外调用，且内部防重入——递归日志改走 stderr
+    setLogSink( nullptr );
+    setLogLevel( LogLevel::Trace );
+
+    std::atomic<int> outer { 0 };
+    std::atomic<int> inner { 0 };
+    setLogSink( [ & ]( LogLevel lvl, const char* file, int line,
+                        const char* func, const std::string& msg ) {
+        (void)file; (void)line; (void)func; (void)msg;
+        ++outer;
+        // 在 sink 内再次打日志：不得死锁，也不得无限递归
+        YYNET_LOG_DEBUG( "recursive from sink, level=%d", static_cast<int>( lvl ) );
+        ++inner;
+    } );
+
+    YYNET_LOG_INFO( "trigger recursion" );
+
+    setLogSink( nullptr );
+    REQUIRE( outer.load() >= 1 );
+    // 若发生无限递归这里会先挂死/爆栈；正常情况下 inner == outer
+    REQUIRE( inner.load() == outer.load() );
+}
+
+TEST_CASE( "sink 内 setLogSink 不死锁", "[log]" )
+{
+    setLogLevel( LogLevel::Trace );
+
+    setLogSink( [ & ]( LogLevel, const char*, int, const char*,
+                        const std::string& ) {
+        // sink 内换回调：取副本后解锁再调用，不得自死锁
+        setLogSink( nullptr );
+    } );
+
+    YYNET_LOG_INFO( "trigger setLogSink inside sink" );
+
+    // sink 已自我移除，后续日志不再进入回调
+    bool called = false;
+    setLogSink( [ & ]( LogLevel, const char*, int, const char*,
+                        const std::string& ) { called = true; } );
+    YYNET_LOG_INFO( "after swap" );
+    setLogSink( nullptr );
+    REQUIRE( called == true );
+}
+
+TEST_CASE( "并发 setLogLevel 与打日志无数据竞争", "[log]" )
+{
+    setLogSink( nullptr );
+
+    std::atomic<bool> stopFlag { false };
+    std::thread toggler( [ & ]() {
+        while ( !stopFlag.load() )
+        {
+            setLogLevel( LogLevel::Debug );
+            setLogLevel( LogLevel::Error );
+        }
+    } );
+
+    constexpr int kWorkers = 4;
+    std::thread workers[ kWorkers ];
+    for ( int i = 0; i < kWorkers; ++i )
+    {
+        workers[ i ] = std::thread( [ i ]() {
+            for ( int j = 0; j < 500; ++j )
+            {
+                YYNET_LOG_DEBUG( "concurrent log %d-%d", i, j );
+            }
+        } );
+    }
+    for ( auto& t : workers )
+    {
+        t.join();
+    }
+    stopFlag = true;
+    toggler.join();
+
+    setLogLevel( LogLevel::Info );
 }

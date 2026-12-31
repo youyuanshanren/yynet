@@ -35,15 +35,21 @@ yynet/
 │   │   ├── net_util.h            # 默认路由 / 多网卡 bind / DNS
 │   │   ├── ping.h                # ICMP Ping（Raw / Dgram / 子进程）
 │   │   ├── sntp.h                # RFC 4330 SNTP 客户端（含国内服务器常量）
-│   │   └── ssh.h                 # SSH2 客户端（libssh2，密码 / 公钥 / exec / execAsync）
+│   │   ├── ssh.h                 # SSH2 客户端（libssh2，密码 / 公钥 / exec / execAsync）
+│   │   ├── smtp_client.h         # SMTP 客户端（SSL / STARTTLS / 明文，AUTH LOGIN / PLAIN）
+│   │   ├── imap_client.h         # IMAP 客户端（SSL、SEARCH、ENVELOPE 摘要、RFC822 原文）
+│   │   ├── email_message.h       # MIME 邮件消息构建（multipart / 附件 / 中文头编码）
+│   │   ├── email_service.h       # 邮件一步封装（登录 + 发信 + 收件箱查询）
+│   │   ├── network_information.h # 网络可达性监控（Online / Site / Local / Disconnected）
+│   │   ├── log.h                 # 统一日志（级别过滤 + sink 回调）
+│   │   └── version.h             # 版本与构建信息（版本号 / git 短码 / 编译时间）
 │   ├── src/                      # 实现
 │   └── platform/qnx/             # QNX 兼容修复头
 ├── demo/                         # 示例程序（BUILD_DEMO=ON）
 ├── catch_test/                   # 单元测试（Catch2，BUILD_TESTS=ON）
-│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件
-│   └── test_yynet.cpp            # 全量用例（Linux / Android 通用）
-├── third_party/                  # 第三方单头库
-│   └── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+│   ├── CMakeLists.txt            # 自动为每个 test_*.cpp 生成独立可执行文件并注册 ctest
+│   ├── catch/catch.hpp           # Catch2 v2.13.9 单头文件
+│   └── test_*.cpp                # 按模块拆分的测试（当前 20 个，含邮件 / 日志 / 版本 / 网络状态）
 ├── tools/                        # 辅助脚本（与 yytools 一致）
 │   ├── format_all.py             # 批量 clang-format + cmake-format
 │   ├── search_chinese_literal.py # 中文注释扫描
@@ -104,8 +110,9 @@ cmake -S . -B build-android-arm64 \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
     -DBUILD_DEMO=ON -DBUILD_TESTS=ON
 cmake --build build-android-arm64 -j$(nproc)
-adb push build-android-arm64/catch_test/test_yynet /data/local/tmp/
-adb shell "chmod +x /data/local/tmp/test_yynet && /data/local/tmp/test_yynet"
+# 测试按模块拆分，输出在 build-android-arm64/bin/catch_test/test_*，逐个执行：
+adb push build-android-arm64/bin/catch_test /data/local/tmp/
+adb shell "cd /data/local/tmp/catch_test && for t in test_*; do echo == \$t ==; chmod +x \$t && ./\$t || echo FAILED: \$t; done"
 ```
 
 ### QNX aarch64
@@ -139,7 +146,7 @@ cmake --build build-win32 -j$(nproc)
 ```
 
 产物为静态 PE32 exe，仅依赖 KERNEL32 / msvcrt / WS2_32 等系统 DLL，
-拷到 Win10 x86 直接运行（2026-12 实机验证：15/15 测试 + 8/8 demo 全绿，
+拷到 Win10 x86 直接运行（2026-12 实机验证：测试与 demo 全绿，
 含 ICMP ping、Unix domain socket、组播/广播、WebSocket）。
 
 Windows 适配说明：
@@ -172,7 +179,7 @@ cmake --install build --prefix /usr/local     # 头文件 + 库 + cmake 配置
 
 ```cmake
 find_package(yynet REQUIRED)
-target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由 YYNET_USE_SHARED 决定
+target_link_libraries(app PRIVATE yynet::yynet)   # 静态/动态由构建时 YYNET_BUILD_SHARED 决定
 ```
 
 安装产物：
@@ -200,13 +207,16 @@ scripts/package.sh --platform linux-x64 --platform android-arm64 --platform qnx-
 
 ## 构建 / 自测状态
 
-| 平台 | 构建 | 自测（ctest / test_yynet） |
+测试按模块拆为 `catch_test/test_*.cpp`：每个文件生成一个可执行目标并注册同名 ctest 用例，
+PASS / SKIP 数量随用例演进变化，以构建后 `ctest` 的实际输出为准。
+
+| 平台 | 构建 | 自测（ctest） |
 |---|---|---|
-| Linux x86_64  | ✅ 库 + demos | ✅ 142 PASS / 0 FAIL / 0 SKIP |
-| Android arm64 | ✅ 库 + demos | ✅ 138 PASS / 0 FAIL / 2 SKIP（Raw ping、SNTP 受设备环境限制） |
+| Linux x86_64  | ✅ 库 + demos | ✅ 全量 ctest 通过（2026-12-31 专项验证，含邮件离线协议测试） |
+| Android arm64 | ✅ 库 + demos | ✅ 全量测试通过（Raw ping、SNTP 等环境受限用例自动 SKIP） |
 | QNX aarch64   | ✅ 库 + demos | 交叉编译通过（无设备运行） |
-| Windows x64   | ✅ 库 + demos | ✅ 15/15 用例通过（MSVC 2022 + Ninja，Win10 19045） |
-| Windows x86（MinGW i686 交叉） | ✅ 68 目标 / 24 PE32 exe，仅依赖系统 DLL | ✅ 15/15 测试 + 8/8 demo 实机通过（Win10 实机运行） |
+| Windows x64   | ✅ 库 + demos | ✅ 测试实机通过（MSVC 2022 + Ninja，Win10 19045） |
+| Windows x86（MinGW i686 交叉） | ✅ 库 + demos，仅依赖系统 DLL | ✅ 测试 + demo 实机通过（Win10 实机运行） |
 
 ## 事件循环：epoll / poll / select
 
@@ -243,26 +253,45 @@ loop->addHandler(h);
 loop->run();   // 阻塞直到 loop->stop()
 ```
 
-`EpollLoop` / `PollLoop` 还支持定时器（接口已提升到 `EventLoopBase` 基类）：
+三种实现都支持定时器（接口已提升到 `EventLoopBase` 基类，`SelectLoop` 亦可），
+并支持把任务跨线程投递到 loop 线程执行：
 
 ```cpp
 auto id = ep->addTimer(1000, [](){ /* 1s 后执行 */ });
 ep->cancelTimer(id);
+
+loop->queueInLoop([](){ /* 由外部线程投递，在 loop 线程执行 */ });
+loop->runInLoop([](){ /* loop 线程内立即执行；外部线程调用则等它在 loop 线程完成 */ });
 ```
+
+`run()` 阻塞直到 `stop()`；`stop()` 可在 `run()` 之前或任意线程调用（请求会被记录，
+下次 `run()` 立即返回），未显式 `init()` 时相关接口会惰性初始化，同样安全。
 
 完整可运行示例见 `demo/demo_event_loop.cpp`（`epoll` / `poll` / `select` 三种后端）。
 
-## 自测（test_yynet）
+## 自测（Catch2，按模块拆分）
 
-`catch_test/test_yynet.cpp` 逐个类做功能验证，Linux 与 Android 通用：
+`BUILD_TESTS=ON` 时，`catch_test/` 下每个 `test_*.cpp` 生成一个独立可执行文件
+（输出在 `build/bin/catch_test/`），并注册同名 ctest 用例：
 
 ```bash
-./test_yynet                  # 全部用例
-./test_yynet tcp udp ws       # 只跑指定用例
+ctest --test-dir build --output-on-failure            # 全部测试
+./build/bin/catch_test/test_tcp -s -r compact          # 只跑 TCP 模块
 # 退出码 0 表示全部 PASS；SKIP 表示环境不支持（如无外网的 SNTP）
 ```
 
-覆盖：Buffer（append/peek/find/reserve/read/hasWritten/retrieve/swap）、SocketAddress、Socket（含 NonBlocking/NoDelay/KeepAlive/ReusePort/收发缓冲/errorString）、EpollLoop / PollLoop / SelectLoop（含跨线程 addHandler、定时器、updateHandler）、TcpServer/TcpClient/TcpConnection（连接数、isConnected、peerAddress、send 重载）、UdpServer/UdpClient、UdpMulticast（join/leave + 真实收包）、UdpBroadcast（enable/sendAll + 真实收包）、UnixSocket、Heartbeat、WsServer/WsClient/WsConnection（text/binary 往返、ping/pong、close）、IfaceInfo（list/findByName/findByIndex/localIpv4s/localIpv6s/firstGlobalIpv4/两种后端）、NetUtil（routeTo/defaultIface/resolveFirst/connectViaIface/bindToIfaceAddress/两种 bindSocketToIface）、Ping（Auto/Raw/Dgram/Subprocess 四模式 + 连续 ping 回调）、SntpClient。
+当前 20 个测试模块（约 54 个用例），覆盖：Buffer（append/peek/find/reserve/read/hasWritten/retrieve/swap）、
+SocketAddress、Socket（含 NonBlocking/NoDelay/KeepAlive/ReusePort/收发缓冲/errorString）、
+EventLoop（三种后端：跨线程 addHandler、定时器、updateHandler、queueInLoop/runInLoop）、
+TcpServer/TcpClient/TcpConnection（连接数、isConnected、peerAddress、send 重载、
+建连超时、域名连接、输入/输出高水位）、UdpServer/UdpClient、UdpMulticast（join/leave + 真实收包）、
+UdpBroadcast（enable/sendAll + 真实收包）、UnixSocket、Heartbeat、
+WsServer/WsClient/WsConnection（客户端帧掩码、Sec-WebSocket-Accept 校验、text/binary 往返、ping/pong、close）、
+IfaceInfo（list/findByName/findByIndex/localIpv4s/localIpv6s/firstGlobalIpv4/两种后端）、
+NetUtil（routeTo/defaultIface/resolveFirst/connectViaIface/bindToIfaceAddress/两种 bindSocketToIface、DNS 缓存）、
+Ping（Auto/Raw/Dgram/Subprocess 四模式 + 连续 ping 回调）、SntpClient、NetworkInformation、Log、Version、
+SSH（stub + 可选环境变量端到端）、Email（SMTP/IMAP/EmailMessage/EmailService 本地假服务器离线协议测试，
+另含可选真实邮箱集成测试，见《使用说明》13.5）。
 
 ## 多网卡使用示例
 
@@ -320,9 +349,12 @@ int64_t now = yynet::SntpClient::adjustedNowMs(r);   // 已对齐的系统时间
 | demo_unix_socket | Unix Domain Socket |
 | demo_event_loop | 同一个 echo server 演示 epoll / poll / select 三种后端 |
 | demo_network_information | 网络状态探测（在线 / 站点限制） |
-| catch_test/test_yynet | 逐类自测（Linux / Android 通用） |
+| demo_email | 邮件验证码发送 + 收件箱校验（SMTP / IMAP，用法见《使用说明》第 13 章） |
 
 更完整的各模块 API 用法见 [docs/使用说明.md](docs/使用说明.md)。
+
+- 已知缺陷与安全注意事项（含邮件、WebSocket、事件循环等审计清单）：[docs/known_issues.md](docs/known_issues.md)
+- 邮件验证码收发示例：`demo/demo_email.cpp`（用法见《使用说明》第 13 章）
 
 ---
 

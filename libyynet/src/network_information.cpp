@@ -20,6 +20,8 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -32,24 +34,109 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <arpa/inet.h>
 #include <poll.h>
 #include <sys/time.h>
 #include <unistd.h>
 #endif
 
 namespace yynet {
-namespace {
+
+namespace detail {
 
 /************************************************************************
- * @brief   判断地址是否不能作为"有网"判据
+ * @brief   判断地址是否不能作为"有网"判据（7.12 完整地址分类）
  * **********************************************************************
  * @remarks
- *          排除空串、IPv4/IPv6 回环与 IPv6 link-local。
+ * 排除：空串、0.0.0.0 / ::（未指定）、127.0.0.0/8 与 ::1 回环、
+ * 169.254.0.0/16 与 fe80::/10 link-local（大小写不敏感）、
+ * IPv4 224.0.0.0/4 与 IPv6 ff00::/8 组播。
  ************************************************************************/
 bool isUsableAddress(const std::string &ip) {
-  return !ip.empty() && ip != "127.0.0.1" && ip != "::1" &&
-         ip.rfind("fe80:", 0) != 0;
+  if (ip.empty()) {
+    return false;
+  }
+  std::string low;
+  low.reserve(ip.size());
+  for (char c : ip) {
+    low.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+  }
+
+  // IPv4
+  if (low.rfind("127.", 0) == 0)
+    return false; // 回环网段
+  if (low == "0.0.0.0")
+    return false; // 未指定
+  if (low.rfind("169.254.", 0) == 0)
+    return false; // IPv4 link-local
+  // IPv4 组播 224.0.0.0/4（224~239）
+  {
+    int oct1 = -1;
+    if (low.size() >= 4 && low.find('.') != std::string::npos) {
+      oct1 = std::atoi(low.c_str());
+    }
+    if (oct1 >= 224 && oct1 <= 239) {
+      return false;
+    }
+  }
+
+  // IPv6
+  if (low == "::" || low == "::1")
+    return false; // 未指定 / 回环
+  if (low.rfind("fe80:", 0) == 0)
+    return false; // IPv6 link-local
+  if (low.rfind("ff", 0) == 0 && low.size() > 2 && low[2] != ':') {
+    return false; // IPv6 组播 ff00::/8
+  }
+  return true;
 }
+
+/************************************************************************
+ * @brief   拆分 "host:port" / "[IPv6]:port" 探测目标（7.12）
+ * **********************************************************************
+ * @remarks
+ * 端口必须为纯数字且 0 < port < 65536，拒绝尾部垃圾。
+ ************************************************************************/
+bool parseTarget(const std::string &target, std::string &host, int &port) {
+  std::string portStr;
+  if (!target.empty() && target[0] == '[') {
+    // [IPv6]:port
+    const std::size_t close = target.find(']');
+    if (close == std::string::npos || close == 1) {
+      return false;
+    }
+    if (close + 1 >= target.size() || target[close + 1] != ':') {
+      return false;
+    }
+    host = target.substr(1, close - 1);
+    portStr = target.substr(close + 2);
+  } else {
+    const std::size_t pos = target.rfind(':');
+    if (pos == std::string::npos || pos == 0 || pos + 1 == target.size()) {
+      return false;
+    }
+    host = target.substr(0, pos);
+    portStr = target.substr(pos + 1);
+  }
+
+  // 7.12：端口必须是纯数字（std::stoi 不校验尾部垃圾）
+  if (portStr.empty() || portStr.size() > 5) {
+    return false;
+  }
+  long value = 0;
+  for (char c : portStr) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    value = value * 10 + (c - '0');
+  }
+  port = static_cast<int>(value);
+  return port > 0 && port < 65536;
+}
+
+} // namespace detail
+
+namespace {
 
 /************************************************************************
  * @brief   取网卡上第一个可用非回环地址
@@ -59,30 +146,11 @@ bool isUsableAddress(const std::string &ip) {
 std::string firstUsableAddress(const Iface &iface) {
   for (const Iface::Addr &addr : iface.addrs) {
     std::string ip = addr.addr.ip();
-    if (isUsableAddress(ip)) {
+    if (detail::isUsableAddress(ip)) {
       return ip;
     }
   }
   return {};
-}
-
-/************************************************************************
- * @brief   拆分 "host:port" 探测目标
- * **********************************************************************
- * @remarks
- ************************************************************************/
-bool parseTarget(const std::string &target, std::string &host, int &port) {
-  const std::size_t pos = target.rfind(':');
-  if (pos == std::string::npos || pos == 0 || pos + 1 == target.size()) {
-    return false;
-  }
-  host = target.substr(0, pos);
-  try {
-    port = std::stoi(target.substr(pos + 1));
-  } catch (...) {
-    return false;
-  }
-  return port > 0 && port < 65536;
 }
 
 /************************************************************************
@@ -91,16 +159,28 @@ bool parseTarget(const std::string &target, std::string &host, int &port) {
  * @remarks
  *          非阻塞 connect + poll/select + SO_ERROR，避免阻塞工作线程；
  *          任一目标连通即认为外网可达。
+ *          7.12：字面 IP 不走 getaddrinfo（DNS 无法限时），仅主机名
+ *          才回退 DNS 解析；timeoutMs 由调用方按整体 deadline 折算。
  ************************************************************************/
 bool tcpProbe(const std::string &target, int timeoutMs) {
   std::string host;
   int port = 0;
-  if (!parseTarget(target, host, port)) {
+  if (!detail::parseTarget(target, host, port)) {
     return false;
   }
 
+  // 7.12：优先按字面 IP 构造地址，避免 getaddrinfo 无超时阻塞
   SocketAddress addr;
-  if (!NetUtil::resolveFirst(host, addr, port) || !addr.isValid()) {
+  sockaddr_in sin{};
+  std::memset(&sin, 0, sizeof(sin));
+  sin.sin_family = AF_INET;
+  sin.sin_port = htons(static_cast<uint16_t>(port));
+  if (::inet_pton(AF_INET, host.c_str(), &sin.sin_addr) == 1) {
+    addr = SocketAddress(reinterpret_cast<sockaddr *>(&sin), sizeof(sin));
+  } else if (!NetUtil::resolveFirst(host, addr, port) || !addr.isValid()) {
+    return false;
+  }
+  if (!addr.isValid()) {
     return false;
   }
 
@@ -158,6 +238,9 @@ bool tcpProbe(const std::string &target, int timeoutMs) {
 class NetworkInformation::Impl {
 public:
   std::atomic<bool> running{false};
+  // 5.3：启动代数；重新 start 时递增，旧工作线程据此自行退出，
+  // 避免回调内 stop()+start() 产生双工作线程
+  std::atomic<uint64_t> generation{0};
   std::atomic<int> intervalMs{1000};
   std::atomic<int> probeTimeoutMs{800};
 
@@ -166,6 +249,8 @@ public:
   std::mutex cvMu_;
   std::condition_variable cv_;
   std::thread worker_;
+  // 7.13：串行化 probe/refresh，保证 update() 与工作线程不并发重入
+  std::mutex refreshMu_;
 
   ReachabilityCallback callback_;
   std::vector<std::string> probeTargets{"8.8.8.8:53", "1.1.1.1:443"};
@@ -176,12 +261,17 @@ public:
    * @return  本次状态快照
    * **********************************************************************
    * @remarks
+   * 7.13：探测与状态更新在 refreshMu_ 内完成，回调在锁外触发，
+   * 因此回调内可安全调用 update()/stop()（不会自死锁；状态未变化
+   * 时不会再次触发回调）。
    ************************************************************************/
   NetworkStatus refresh() {
-    const NetworkStatus next = probe();
-
     ReachabilityCallback cb;
+    NetworkStatus next;
     {
+      std::lock_guard<std::mutex> probeLock(refreshMu_);
+      next = probe();
+
       std::lock_guard<std::mutex> lock(mu_);
       const bool changed = current.reachability != next.reachability;
       current = next;
@@ -229,6 +319,8 @@ public:
       return status;
     }
 
+    // 7.12：优先选默认路由网卡；若其无可用地址，依次尝试其它活动网卡，
+    // 而不是直接判 Disconnected。
     const Iface *chosen = nullptr;
     if (hasRoute) {
       for (const Iface *iface : active) {
@@ -238,18 +330,34 @@ public:
         }
       }
     }
-    if (chosen == nullptr) {
-      chosen = active.front();
+    // 依次：默认路由网卡（若有） -> 其它活动网卡
+    std::vector<const Iface *> order;
+    if (chosen != nullptr) {
+      order.push_back(chosen);
+    }
+    for (const Iface *iface : active) {
+      if (iface != chosen) {
+        order.push_back(iface);
+      }
+    }
+    std::string address;
+    for (const Iface *iface : order) {
+      address = firstUsableAddress(*iface);
+      if (!address.empty()) {
+        chosen = iface;
+        break;
+      }
+    }
+
+    if (chosen == nullptr || address.empty()) {
+      status.reachability = Reachability::Disconnected;
+      status.detail = "活动网卡均没有可用地址";
+      return status;
     }
 
     status.iface = chosen->name;
-    status.address = firstUsableAddress(*chosen);
-    status.hasAddress = !status.address.empty();
-    if (!status.hasAddress) {
-      status.reachability = Reachability::Disconnected;
-      status.detail = "链路已 up 但没有可用地址";
-      return status;
-    }
+    status.address = address;
+    status.hasAddress = true;
 
     if (!hasRoute) {
       status.reachability = Reachability::Local;
@@ -264,8 +372,24 @@ public:
       targets = probeTargets;
       timeoutMs = probeTimeoutMs.load();
     }
+    // 7.12：整体 deadline 约束多目标串行探测总耗时——每个目标的
+    // connect 预算为 min(probeTimeoutMs, 剩余预算)，超出即停止。
+    // （主机名目标的 DNS 解析仍可能阻塞，无法可移植地限时；
+    // 字面 IP 目标——含默认目标——完全不受 DNS 影响。）
+    const auto probeDeadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(timeoutMs * static_cast<int>(targets.size()));
     for (const std::string &target : targets) {
-      if (tcpProbe(target, timeoutMs)) {
+      const auto remainMs =
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              probeDeadline - std::chrono::steady_clock::now())
+              .count();
+      if (remainMs <= 0) {
+        break;
+      }
+      const int budget = static_cast<int>(
+          std::min<int64_t>(remainMs, static_cast<int64_t>(timeoutMs)));
+      if (tcpProbe(target, budget)) {
         status.reachability = Reachability::Online;
         status.internetReachable = true;
         status.probeTarget = target;
@@ -280,17 +404,20 @@ public:
 
   /************************************************************************
    * @brief   工作线程主循环
+   * @param   gen 启动代数，generation 变化说明有新一轮 start，本线程退出
    * **********************************************************************
    * @remarks
    ************************************************************************/
-  void loop() {
+  void loop(uint64_t gen) {
     refresh();
     for (;;) {
       {
         std::unique_lock<std::mutex> lock(cvMu_);
         cv_.wait_for(lock, std::chrono::milliseconds(intervalMs.load()),
-                     [this]() { return !running.load(); });
-        if (!running.load()) {
+                     [this, gen]() {
+                       return !running.load() || generation.load() != gen;
+                     });
+        if (!running.load() || generation.load() != gen) {
           break;
         }
       }
@@ -304,7 +431,7 @@ public:
  * **********************************************************************
  * @remarks
  ************************************************************************/
-NetworkInformation::NetworkInformation() : impl_(new Impl) {}
+NetworkInformation::NetworkInformation() : impl_(std::make_shared<Impl>()) {}
 
 /************************************************************************
  * @brief   析构：停止并等待工作线程
@@ -317,6 +444,8 @@ NetworkInformation::~NetworkInformation() { stop(); }
  * @brief   启动周期探测
  * **********************************************************************
  * @remarks
+ * 5.3/5.4：幂等；running 置位与线程创建为原子序列，线程创建异常
+ * 时回滚 running；生命周期由 lifeMu_ 串行化。
  ************************************************************************/
 bool NetworkInformation::start(int intervalMs) {
   setIntervalMs(intervalMs);
@@ -324,8 +453,21 @@ bool NetworkInformation::start(int intervalMs) {
   if (impl_->running.load()) {
     return true;
   }
+  // 5.3：递增启动代数，让上一轮仍在退出的旧工作线程自行终止
+  const uint64_t gen = impl_->generation.load() + 1;
+  impl_->generation.store(gen);
   impl_->running.store(true);
-  impl_->worker_ = std::thread([this]() { impl_->loop(); });
+
+  // 工作线程持有 Impl 的 shared_ptr 副本：即使回调内 stop()/析构
+  // 后对象被销毁，线程仍能安全访问并退出
+  std::shared_ptr<Impl> impl = impl_;
+  try {
+    impl_->worker_ = std::thread([impl, gen]() { impl->loop(gen); });
+  } catch (...) {
+    // 5.4：线程创建失败回滚 running_ 标志
+    impl_->running.store(false);
+    return false;
+  }
   return true;
 }
 
@@ -333,22 +475,37 @@ bool NetworkInformation::start(int intervalMs) {
  * @brief   停止周期探测
  * **********************************************************************
  * @remarks
- *          从回调里调用 stop() 时不能 join 自己，改为 detach。
+ * 5.3/5.4：先持 cvMu_ 修改 running 并 notify（消除丢唤醒窗口），
+ * 再 join 工作线程；回调线程内调用时改为"请求退出 + detach"协议，
+ * 工作线程持有 Impl 的 shared_ptr，不会 use-after-free，也绝不
+ * join 自身。
  ************************************************************************/
 void NetworkInformation::stop() {
-  std::lock_guard<std::mutex> lock(impl_->lifeMu_);
-  if (!impl_->running.load()) {
+  std::unique_lock<std::mutex> lifeLock(impl_->lifeMu_);
+  if (!impl_->running.exchange(false)) {
     return;
   }
-  impl_->running.store(false);
-  impl_->cv_.notify_all();
-  if (impl_->worker_.joinable()) {
-    if (impl_->worker_.get_id() == std::this_thread::get_id()) {
-      impl_->worker_.detach();
-    } else {
-      impl_->worker_.join();
-    }
+  {
+    // 5.4：必须持 cvMu_ 修改 running 并通知，否则与 wait_for 存在
+    // 丢失唤醒窗口（最坏多等一个完整 intervalMs）
+    std::lock_guard<std::mutex> cvLock(impl_->cvMu_);
+    impl_->running.store(false);
+    impl_->cv_.notify_all();
   }
+  if (!impl_->worker_.joinable()) {
+    return;
+  }
+  if (impl_->worker_.get_id() == std::this_thread::get_id()) {
+    // 回调（工作线程）内调用 stop()：不能 join 自己，交由线程
+    // 自行退出；线程持有 Impl shared_ptr，安全
+    std::thread worker = std::move(impl_->worker_);
+    lifeLock.unlock();
+    worker.detach();
+    return;
+  }
+  std::thread worker = std::move(impl_->worker_);
+  lifeLock.unlock();
+  worker.join();
 }
 
 /************************************************************************

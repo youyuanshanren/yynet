@@ -14,11 +14,13 @@
 #pragma once
 
 // SelectLoop：EventLoopBase 的 select() 实现。
-// 跨平台退化方案，Linux 上仍用 EpollLoop。接口完全相同。
+// 跨平台退化方案，Linux 上仍用 EpollLoop。接口与 EpollLoop/PollLoop 一致：
+// 支持定时器（基类统一实现）、onError/onClose 映射、精确 wakeup 与
+// queueInLoop/runInLoop（4.8/4.9）。
 
 #include <atomic>
 #include <cstdint>
-#include <mutex>
+#include <memory>
 #include <unordered_map>
 
 #include "yynet/event_loop.h"
@@ -29,6 +31,11 @@ class YYNET_API SelectLoop : public EventLoopBase {
   DELETE_COPY_MOVE(SelectLoop)
 
 public:
+  /************************************************************************
+   * @brief   构造 SelectLoop 对象
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
   SelectLoop();
 
   /************************************************************************
@@ -39,12 +46,12 @@ public:
   ~SelectLoop() override;
 
   /************************************************************************
-   * @brief   初始化 select 事件循环
-   * @return  true 表示初始化成功；此实现固定返回 true
+   * @brief   初始化 select 事件循环（惰性创建唤醒通道）
+   * @return  true 表示初始化成功；false 表示唤醒通道创建失败
    * **********************************************************************
    * @remarks
    ************************************************************************/
-  bool init() override { return true; }
+  bool init() override;
 
   /************************************************************************
    * @brief   运行 select 事件循环，阻塞直到调用 stop()
@@ -54,18 +61,13 @@ public:
   void run() override;
 
   /************************************************************************
-   * @brief   停止 select 事件循环
-   * **********************************************************************
-   * @remarks
-   ************************************************************************/
-  void stop() override;
-
-  /************************************************************************
    * @brief   向 select 注册一个 PollHandler
    * @param   h 待注册的 Poll 条目，含 fd、事件掩码及各类回调
    * @return  true 表示注册成功；false 表示失败
    * **********************************************************************
    * @remarks
+   *          POSIX 下 fd >= FD_SETSIZE（或为负）时拒绝注册并返回
+   *          false，而不是越界写 fd_set（4.8）。
    ************************************************************************/
   bool addHandler(const PollHandler &h) override;
 
@@ -92,7 +94,8 @@ public:
    * @brief   唤醒阻塞在 select() 中的线程
    * **********************************************************************
    * @remarks
-   * 内部通过设置 wakeup_ 标志触发
+   * 通过基类 self-pipe 唤醒通道实现（精确唤醒，非轮询）；通道未创建
+   * 时按需惰性创建，未显式 init() 时调用也安全。
    ************************************************************************/
   void wakeup() override;
 
@@ -104,11 +107,11 @@ public:
    ************************************************************************/
   bool isRunning() const override { return running_.load(); }
 
+  // 定时器与 queueInLoop/runInLoop 使用基类统一实现（4.8/4.9）
+
 private:
-  std::mutex mtx_;
+  // handler 表（mtx_ 即基类的 mtx_ 保护；add/remove 线程安全直接生效）
   std::unordered_map<Socket::FdType, PollHandler> handlers_;
-  std::atomic<bool> running_{false};
-  std::atomic<bool> wakeup_{false};
 };
 
 } // namespace yynet

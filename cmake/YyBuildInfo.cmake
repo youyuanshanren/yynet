@@ -1,71 +1,57 @@
 # ======================================================================
 # YyBuildInfo.cmake — 构建信息代码生成（git 短码 + __DATE__/__TIME__）
 #
-# 用法（在定义库目标之后，lib<x>/CMakeLists.txt 内）：
-#   include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/YyBuildInfo.cmake)
-#   yy_add_build_info(<target>
-#       SOURCE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/..   # git 仓库根目录
-#       HEADER      yyco/version.h                   # 公开版本头
-#       GEN_FILE    yyco_build_info.cpp              # 生成的 TU 文件名
-#       LABEL       yyco                             # 版本横幅中的库标签
-#       NAMESPACE   yyco                             # C++ 命名空间
-#       VERSION     ${PROJECT_VERSION}               # CMake project 版本号
-#       LOG_HEADER  yyco/log.h                       # 初始化打印所用日志头
-#       LOG_MACRO   YYCO_LOG_INFO)                   # 初始化打印所用日志宏
+# 用法（在定义库目标之后，lib<x>/CMakeLists.txt 内）： include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/YyBuildInfo.cmake)
+# yy_add_build_info(<target> SOURCE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/..   # git 仓库根目录 HEADER      yyco/version.h # 公开版本头
+# GEN_FILE    yyco_build_info.cpp              # 生成的 TU 文件名 LABEL       yyco                             # 版本横幅中的库标签
+# NAMESPACE   yyco                             # C++ 命名空间 VERSION     ${PROJECT_VERSION}               # CMake project
+# 版本号 LOG_HEADER  yyco/log.h                       # 初始化打印所用日志头 LOG_MACRO   YYCO_LOG_INFO)                   #
+# 初始化打印所用日志宏
 #
-# 刷新机制（每次编译都会变化）：
-#   1. add_custom_target 始终过期，每次执行 cmake --build 都会以
-#      `cmake -P YyBuildInfo.cmake`（YY_BUILD_INFO_GENERATE=1）在构建期
-#      查询 `git rev-parse --short=12 HEAD` 与工作区脏状态，并重写
-#      ${CMAKE_BINARY_DIR}/generated/<GEN_FILE>；
-#   2. 被重写的生成 TU 每次构建都重新编译，其中 __DATE__/__TIME__ 在
-#      编译期展开，因此版本串中的编译时间戳每次编译都会刷新；
-#   3. 非 git 环境（如源码 tar 包构建）git 字段退化为 "unknown"，
-#      不会阻断编译。
+# 刷新机制（每次编译都会变化）： 1. add_custom_target 始终过期，每次执行 cmake --build 都会以 `cmake -P
+# YyBuildInfo.cmake`（YY_BUILD_INFO_GENERATE=1）在构建期 查询 `git rev-parse --short=12 HEAD` 与工作区脏状态，并重写
+# ${CMAKE_BINARY_DIR}/generated/<GEN_FILE>； 2. 被重写的生成 TU 每次构建都重新编译，其中 __DATE__/__TIME__ 在 编译期展开，因此版本串中的编译时间戳每次编译都会刷新； 3.
+# 非 git 环境（如源码 tar 包构建）git 字段退化为 "unknown"， 不会阻断编译。
 # ======================================================================
 
-# 脚本模式（cmake -P）下没有 cmake_minimum_required，策略默认 OLD，
-# 会把 string(REPLACE "@VAR@" ...) 的匹配串中的 @VAR@ 按已定义变量
+# 脚本模式（cmake -P）下没有 cmake_minimum_required，策略默认 OLD， 会把 string(REPLACE "@VAR@" ...) 的匹配串中的 @VAR@ 按已定义变量
 # 提前展开，导致占位符替换失效。显式启用 CMP0053 NEW 固定语义。
 if(POLICY CMP0053)
     cmake_policy(SET CMP0053 NEW)
 endif()
 
-# 函数内 CMAKE_CURRENT_LIST_FILE 指向调用方 listfile，因此必须在模块
-# 顶层（被 include 时）记录本模块绝对路径，供自定义目标 -P 自调用。
-set(_YY_BUILD_INFO_SELF "${CMAKE_CURRENT_LIST_FILE}" CACHE INTERNAL
-    "Path to YyBuildInfo.cmake")
+# 函数内 CMAKE_CURRENT_LIST_FILE 指向调用方 listfile，因此必须在模块 顶层（被 include 时）记录本模块绝对路径，供自定义目标 -P 自调用。
+set(_YY_BUILD_INFO_SELF
+    "${CMAKE_CURRENT_LIST_FILE}"
+    CACHE INTERNAL "Path to YyBuildInfo.cmake")
 
 if(YY_BUILD_INFO_GENERATE)
     # ------------------------------------------------------------------
-    # 脚本模式：由构建目标在每次编译期调用，生成 build_info.cpp
-    # 入参（-D 传入）：OUT_FILE / GIT_EXECUTABLE / SOURCE_DIR /
-    #                  HEADER / LABEL / NAMESPACE / VERSION /
-    #                  LOG_HEADER / LOG_MACRO
+    # 脚本模式：由构建目标在每次编译期调用，生成 build_info.cpp 入参（-D 传入）：OUT_FILE / GIT_EXECUTABLE / SOURCE_DIR / HEADER / LABEL / NAMESPACE
+    # / VERSION / LOG_HEADER / LOG_MACRO
     # ------------------------------------------------------------------
     set(_yy_hash "unknown")
     set(_yy_dirty "")
 
-    if(GIT_EXECUTABLE AND NOT GIT_EXECUTABLE MATCHES "NOTFOUND" AND EXISTS "${SOURCE_DIR}")
+    if(GIT_EXECUTABLE
+       AND NOT GIT_EXECUTABLE MATCHES "NOTFOUND"
+       AND EXISTS "${SOURCE_DIR}")
         execute_process(
             COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
             WORKING_DIRECTORY "${SOURCE_DIR}"
             OUTPUT_VARIABLE _yy_hash_out
-            ERROR_QUIET
-            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE
             RESULT_VARIABLE _yy_git_rc)
         if(_yy_git_rc EQUAL 0 AND _yy_hash_out)
             set(_yy_hash "${_yy_hash_out}")
         endif()
 
-        # 工作区存在已跟踪文件改动或未跟踪文件时追加 -dirty 后缀，
-        # 便于在现场日志中识别"非干净提交"构建。
+        # 工作区存在已跟踪文件改动或未跟踪文件时追加 -dirty 后缀， 便于在现场日志中识别"非干净提交"构建。
         execute_process(
             COMMAND "${GIT_EXECUTABLE}" status --porcelain
             WORKING_DIRECTORY "${SOURCE_DIR}"
             OUTPUT_VARIABLE _yy_status_out
-            ERROR_QUIET
-            OUTPUT_STRIP_TRAILING_WHITESPACE)
+            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
         if(_yy_status_out)
             set(_yy_dirty "-dirty")
         endif()
@@ -86,7 +72,8 @@ if(YY_BUILD_INFO_GENERATE)
     endif()
 
     # 生成的 C++ 源码模板（[=[ ]=] 括号参数，内部引号/反斜杠均为字面量）
-    set(_yy_template [=[
+    set(_yy_template
+        [=[
 // ======================================================================
 // Auto-generated by cmake/YyBuildInfo.cmake. DO NOT EDIT.
 // 每次构建重新生成：git 短码在构建期查询，__DATE__/__TIME__ 随本 TU
@@ -147,19 +134,27 @@ void logVersion()
 }  // namespace @NAMESPACE@
 ]=])
 
-    string(REPLACE "@HEADER@"     "${HEADER}"     _yy_content "${_yy_template}")
+    string(REPLACE "@HEADER@" "${HEADER}" _yy_content "${_yy_template}")
     string(REPLACE "@LOG_HEADER@" "${LOG_HEADER}" _yy_content "${_yy_content}")
-    string(REPLACE "@NAMESPACE@"  "${NAMESPACE}"  _yy_content "${_yy_content}")
-    string(REPLACE "@LABEL@"      "${LABEL}"      _yy_content "${_yy_content}")
-    string(REPLACE "@VERSION@"    "${VERSION}"    _yy_content "${_yy_content}")
-    string(REPLACE "@VMAJOR@"     "${_yy_vmaj}"   _yy_content "${_yy_content}")
-    string(REPLACE "@VMINOR@"     "${_yy_vmin}"   _yy_content "${_yy_content}")
-    string(REPLACE "@VPATCH@"     "${_yy_vpat}"   _yy_content "${_yy_content}")
-    string(REPLACE "@GIT_HASH@"   "${_yy_hash}"   _yy_content "${_yy_content}")
-    string(REPLACE "@GIT_DIRTY@"  "${_yy_dirty}"  _yy_content "${_yy_content}")
-    string(REPLACE "@LOG_MACRO@"  "${LOG_MACRO}"  _yy_content "${_yy_content}")
+    string(REPLACE "@NAMESPACE@" "${NAMESPACE}" _yy_content "${_yy_content}")
+    string(REPLACE "@LABEL@" "${LABEL}" _yy_content "${_yy_content}")
+    string(REPLACE "@VERSION@" "${VERSION}" _yy_content "${_yy_content}")
+    string(REPLACE "@VMAJOR@" "${_yy_vmaj}" _yy_content "${_yy_content}")
+    string(REPLACE "@VMINOR@" "${_yy_vmin}" _yy_content "${_yy_content}")
+    string(REPLACE "@VPATCH@" "${_yy_vpat}" _yy_content "${_yy_content}")
+    string(REPLACE "@GIT_HASH@" "${_yy_hash}" _yy_content "${_yy_content}")
+    string(REPLACE "@GIT_DIRTY@" "${_yy_dirty}" _yy_content "${_yy_content}")
+    string(REPLACE "@LOG_MACRO@" "${LOG_MACRO}" _yy_content "${_yy_content}")
 
-    file(WRITE "${OUT_FILE}" "${_yy_content}")
+    # 9.8：先比较内容再写——file(WRITE) 无条件更新 mtime，会让这个 ALL 自定义 目标每次构建都触发版本 TU 重编、库与全部下游目标重链。内容未变时跳过写入， 生成文件 mtime 不变，增量构建不再被打断。
+    # 注：git 工作区脏状态（含未跟踪文件）仍会使 -dirty 后缀抖动，属可接受行为 （-dirty 本身只用于日志中识别"非干净提交"构建，不影响正确性）。
+    set(_yy_old "")
+    if(EXISTS "${OUT_FILE}")
+        file(READ "${OUT_FILE}" _yy_old)
+    endif()
+    if(NOT _yy_old STREQUAL "${_yy_content}")
+        file(WRITE "${OUT_FILE}" "${_yy_content}")
+    endif()
     return()
 endif()
 
@@ -168,7 +163,14 @@ endif()
 # ----------------------------------------------------------------------
 function(yy_add_build_info target)
     set(_yy_one_value
-        SOURCE_DIR HEADER GEN_FILE LABEL NAMESPACE VERSION LOG_HEADER LOG_MACRO)
+        SOURCE_DIR
+        HEADER
+        GEN_FILE
+        LABEL
+        NAMESPACE
+        VERSION
+        LOG_HEADER
+        LOG_MACRO)
     cmake_parse_arguments(YYB "" "${_yy_one_value}" "" ${ARGN})
 
     if(NOT YYB_SOURCE_DIR)
@@ -188,23 +190,15 @@ function(yy_add_build_info target)
 
     set(_yy_stamp_target "${target}_build_info")
 
-    # 该自定义目标始终过期：每次构建都执行脚本并重写生成 TU，
-    # 随后库目标因源文件 mtime 更新而重新编译该 TU。
+    # 该自定义目标始终过期：每次构建都执行脚本并重写生成 TU， 随后库目标因源文件 mtime 更新而重新编译该 TU。
     add_custom_target(
         ${_yy_stamp_target} ALL
         BYPRODUCTS "${_yy_out}"
-        COMMAND ${CMAKE_COMMAND}
-            -DYY_BUILD_INFO_GENERATE=1
-            -DOUT_FILE=${_yy_out}
-            -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
-            -DSOURCE_DIR=${YYB_SOURCE_DIR}
-            -DHEADER=${YYB_HEADER}
-            -DLABEL=${YYB_LABEL}
-            -DNAMESPACE=${YYB_NAMESPACE}
-            -DVERSION=${YYB_VERSION}
-            -DLOG_HEADER=${YYB_LOG_HEADER}
-            -DLOG_MACRO=${YYB_LOG_MACRO}
-            -P ${_YY_BUILD_INFO_SELF}
+        COMMAND
+            ${CMAKE_COMMAND} -DYY_BUILD_INFO_GENERATE=1 -DOUT_FILE=${_yy_out} -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+            -DSOURCE_DIR=${YYB_SOURCE_DIR} -DHEADER=${YYB_HEADER} -DLABEL=${YYB_LABEL} -DNAMESPACE=${YYB_NAMESPACE}
+            -DVERSION=${YYB_VERSION} -DLOG_HEADER=${YYB_LOG_HEADER} -DLOG_MACRO=${YYB_LOG_MACRO} -P
+            ${_YY_BUILD_INFO_SELF}
         COMMENT "[${YYB_LABEL}] refresh build info: git short hash + __DATE__/__TIME__"
         VERBATIM)
 

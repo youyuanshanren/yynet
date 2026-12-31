@@ -52,19 +52,19 @@ YYNET_API int versionPatch() noexcept;
  * @brief   获取语义版本字符串
  * @return  形如 "1.0.0" 的版本字符串（静态存储）
  ************************************************************************/
-YYNET_API const char* version() noexcept;
+YYNET_API const char *version() noexcept;
 
 /************************************************************************
  * @brief   获取构建时的 git 提交短码
  * @return  12 位短码；工作区脏时带 "-dirty" 后缀；非 git 环境为 "unknown"
  ************************************************************************/
-YYNET_API const char* gitCommit() noexcept;
+YYNET_API const char *gitCommit() noexcept;
 
 /************************************************************************
  * @brief   获取编译日期与时间（__DATE__ " " __TIME__）
  * @return  形如 "Dec 30 2026 10:20:30" 的编译时间字符串（静态存储）
  ************************************************************************/
-YYNET_API const char* buildTimestamp() noexcept;
+YYNET_API const char *buildTimestamp() noexcept;
 
 /************************************************************************
  * @brief   获取完整单行版本标记
@@ -72,7 +72,7 @@ YYNET_API const char* buildTimestamp() noexcept;
  *          "[yynet] version=1.0.0 git=f2e41f36daa0 build=Dec 30 2026 10:20:30"
  *          的版本标记（静态存储），可直接用于打印
  ************************************************************************/
-YYNET_API const char* buildString() noexcept;
+YYNET_API const char *buildString() noexcept;
 
 /************************************************************************
  * @brief   获取完整版本横幅（std::string 副本）
@@ -89,4 +89,4 @@ YYNET_API std::string versionBanner();
  ************************************************************************/
 YYNET_API void logVersion();
 
-}  // namespace yynet
+} // namespace yynet

@@ -6,10 +6,14 @@
 #   <dist>/yynet/
 #   ├── CMakeLists.txt            集成包入口（include cmake/yynet/yynetConfig.cmake）
 #   ├── README.md                 集成包说明
+#   ├── LICENSE                   许可证（随包分发）
 #   ├── MANIFEST.txt              来源 commit + sha256 清单（自动生成）
 #   ├── include/yynet/            头文件
 #   ├── lib/<platform>/           libyynet.a + libyynet.so（两种链接模式）
-#   └── cmake/yynet/              find_package(yynet) 配置
+#   └── cmake/yynet/              find_package(yynet) 配置 + 构建特性清单
+#
+# 注：Windows 预编译包暂不支持（TODO：msvc/ygw 产物收集与 .lib/.dll 打包；
+# 可用 scripts/build_win.bat 手工构建后自行集成）。
 #
 # 用法:
 #   scripts/package.sh                      # 只打包 linux-x64（默认）
@@ -61,7 +65,10 @@ echo "[pkg] 项目   : $_PROJ_DIR"
 echo "[pkg] 输出   : $_DIST_DIR"
 echo "[pkg] 平台   : ${_PLATFORMS[*]}"
 
-[ "$_DO_CLEAN" = "1" ] && { echo "[pkg] 清理 $_DIST_DIR ..."; rm -rf "$_DIST_DIR"; }
+[ "$_DO_CLEAN" = "1" ] && {
+    echo "[pkg] 清理 $_DIST_DIR 与 build-pkg ..."
+    rm -rf "$_DIST_DIR" "$_PROJ_DIR/build-pkg" # 9.9：同时清理构建目录，避免旧缓存混入
+}
 mkdir -p "$_DIST_DIR"
 
 _SRC_COMMIT="$(git -C "$_PROJ_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -72,6 +79,7 @@ _VERSION="$(grep -m1 -A5 '^project(' "$_PROJ_DIR/CMakeLists.txt" | sed -n 's/.*V
 _build() {
     local _platform="$1" _bdir="$2" _shared="$3"; shift 3
     echo "[pkg] configure $_platform ($_shared) -> $_bdir"
+    rm -rf "$_bdir" # 9.9：全新配置，防止旧 CMakeCache/旧产物混入
     cmake -S "$_PROJ_DIR" -B "$_bdir" \
         -DCMAKE_BUILD_TYPE=Release \
         -DYYNET_BUILD_SHARED="$_shared" \
@@ -85,9 +93,17 @@ _collect() {
     local _platform="$1" _bdir="$2"
     local _libdir="$_DIST_DIR/lib/$_platform"
     mkdir -p "$_libdir"
-    find "$_bdir" \( -name "libyynet.a" -o -name "libyynet.so" \) -type f \
-        -exec cp {} "$_libdir/" \; \
-        || { echo "[pkg] ERROR: 未找到 libyynet.a/.so" >&2; exit 1; }
+    # 9.9：find -exec cp 无法感知"没有匹配文件"（find 恒返回 0），改用
+    # NUL 分隔遍历 + 产物存在性兜底检查
+    local _found=0
+    while IFS= read -r -d '' _f; do
+        cp -f "$_f" "$_libdir/"
+        _found=1
+    done < <(find "$_bdir" \( -name "libyynet.a" -o -name "libyynet.so" \) -type f -print0)
+    if [ "$_found" != "1" ]; then
+        echo "[pkg] ERROR: $_bdir 下未找到 libyynet.a / libyynet.so 构建产物" >&2
+        exit 1
+    fi
     ls -l "$_libdir"
 }
 
@@ -143,18 +159,41 @@ for _p in "${_PLATFORMS[@]}"; do
 done
 
 # ---- 头文件（刷新拷贝，与最新代码一致）----
+# 注：QNX 包同样保留 ssh.h——配合 CMake 全平台编译 ssh.cpp（无 libssh2 时
+# 自动走 YYNET_HAVE_SSH stub），QNX 上 SSH 接口有实现（立即返回失败），
+# 不再出现"只有头文件、一调用就链接失败"的问题（8.4）。
 echo "[pkg] 同步头文件 ..."
 rm -rf "$_DIST_DIR/include"
 mkdir -p "$_DIST_DIR/include"
 cp -a "$_PROJ_DIR/libyynet/include/yynet" "$_DIST_DIR/include/"
 
-# ---- 集成包配置（CMakeLists / README / find_package 配置）----
+# ---- 集成包配置（CMakeLists / README / find_package 配置 / LICENSE）----
 echo "[pkg] 同步集成包配置 ..."
 cp "$_SCRIPT_DIR/pkg/CMakeLists.txt" "$_DIST_DIR/"
 cp "$_SCRIPT_DIR/pkg/README.md" "$_DIST_DIR/"
+if [ -f "$_PROJ_DIR/LICENSE" ]; then
+    cp "$_PROJ_DIR/LICENSE" "$_DIST_DIR/" # 9.9：随包分发许可证
+fi
 mkdir -p "$_DIST_DIR/cmake/yynet"
 sed "s/set(YYNET_VERSION \"[0-9.]*\")/set(YYNET_VERSION \"$_VERSION\")/" \
     "$_SCRIPT_DIR/pkg/yynetConfig.cmake" > "$_DIST_DIR/cmake/yynet/yynetConfig.cmake"
+# 9.9：校验版本号替换成功（模板占位为 0.0.0，替换失败立即报错，不再静默 1.0.0）
+if ! grep -q "set(YYNET_VERSION \"$_VERSION\")" "$_DIST_DIR/cmake/yynet/yynetConfig.cmake"; then
+    echo "[pkg] ERROR: 包配置版本号写入失败（工程版本: $_VERSION）" >&2
+    exit 1
+fi
+
+# ---- 构建特性清单（供 yynetConfig.cmake 回填 PUBLIC 宏与第三方依赖，9.4）----
+for _p in "${_PLATFORMS[@]}"; do
+    local_feature="$_PROJ_DIR/build-pkg/$_p/static/yynet_features.cmake"
+    if [ -f "$local_feature" ]; then
+        cp "$local_feature" "$_DIST_DIR/cmake/yynet/yynet_features.cmake"
+        break
+    fi
+done
+if [ ! -f "$_DIST_DIR/cmake/yynet/yynet_features.cmake" ]; then
+    echo "[pkg] WARNING: 未找到 yynet_features.cmake，包配置将按消费机探测结果推断依赖" >&2
+fi
 
 # ---- MANIFEST.txt（来源 commit + sha256）----
 echo "[pkg] 生成 MANIFEST.txt ..."

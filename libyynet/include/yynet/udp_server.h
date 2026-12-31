@@ -13,15 +13,14 @@
 
 #pragma once
 
-#include <functional>
-#include <memory>
-#include <mutex>
-
 #include "yynet/event_loop.h"
 #include "yynet/export.h"
 #include "yynet/global_macro.h"
 #include "yynet/socket.h"
 #include "yynet/socket_address.h"
+#include <functional>
+#include <memory>
+#include <mutex>
 
 namespace yynet {
 
@@ -182,14 +181,27 @@ private:
    * @brief   处理 socket 可读事件，循环接收数据报并调用接收回调
    * **********************************************************************
    * @remarks
-   * 把数据、长度及来源地址一并传给 RecvCallback，便于后续 sendTo 回复
+   *          把数据、长度及来源地址一并传给 RecvCallback，便于后续
+   *          sendTo 回复；0 字节数据报是合法 UDP 报文，同样回调（3.12）。
+   *          非 EAGAIN/EINTR 错误退出循环，避免忙等死循环（3.7）；
+   *          回调入口与循环内检查存活标记，防止 UAF（3.8）。
    ************************************************************************/
-  void handleRead();
+  void handleRead(const std::weak_ptr<int> &alive);
+
+  /************************************************************************
+   * @brief   可读事件入口，先检查对象是否存活再进入接收循环
+   * **********************************************************************
+   * @remarks
+   ************************************************************************/
+  void handleReadEntry(const std::weak_ptr<int> &alive);
 
   EventLoopBase *loop_;
   Socket sock_;
   SocketAddress local_;
   bool running_{false};
+
+  // 存活标记：removeHandler 异步生效前回调仍可能被派发（3.8）
+  std::shared_ptr<int> alive_{std::make_shared<int>(0)};
 
   RecvCallback recvCb_;
 };

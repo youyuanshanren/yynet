@@ -52,14 +52,22 @@ std::string wideToUtf8(const wchar_t *ws) {
   if (ws == nullptr || *ws == L'\0') {
     return {};
   }
+  // 第一次调用返回包含结尾 NUL 在内的所需字节数 n
   int n =
       ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
   if (n <= 1) {
     return {};
   }
+  // 缓冲区按 n 分配（含 NUL），转换后按实际写入字节数去掉 NUL，
+  // 避免向 resize(n-1) 的缓冲区多写 1 字节
   std::string out;
-  out.resize(static_cast<size_t>(n - 1));
-  ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, &out[0], n, nullptr, nullptr);
+  out.resize(static_cast<size_t>(n));
+  int written =
+      ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, &out[0], n, nullptr, nullptr);
+  if (written <= 1) {
+    return {};
+  }
+  out.resize(static_cast<size_t>(written - 1));
   return out;
 }
 
@@ -152,9 +160,32 @@ std::string IfaceInfo::firstGlobalIpv4() {
   return ips.empty() ? std::string() : ips.front().ip();
 }
 
+uint8_t IfaceInfo::netmaskToPrefixLen(const uint8_t *bytes, size_t len) {
+  if (bytes == nullptr || len == 0) {
+    return 0;
+  }
+  uint8_t bits = 0;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned b = bytes[i];
+    if (b == 0xFFu) {
+      bits = static_cast<uint8_t>(bits + 8);
+      continue;
+    }
+    // 遇到非全 1 字节：统计该字节的前导 1 位后停止（CIDR 连续掩码语义）
+    while ((b & 0x80u) != 0) {
+      ++bits;
+      b <<= 1;
+    }
+    break;
+  }
+  return bits;
+}
+
 // ------------ getifaddrs 通用实现 ------------
 
 bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
+  // 公开方法：调用方可能传入非空容器，先清空避免追加重复项
+  out.clear();
 #if defined(_WIN32)
   // ---------------- Windows：GetAdaptersAddresses ----------------
   ULONG bufSize = 16 * 1024;
@@ -204,18 +235,22 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
           sa, static_cast<socklen_t>(ua->Address.iSockaddrLength));
       a.prefixLen = ua->OnLinkPrefixLength;
 
-      // Windows 不直接给广播地址，用前缀长度反推
-      if (a.addr.isIpv4() && a.prefixLen > 0 && a.prefixLen <= 32) {
-        uint32_t ipv4 = 0;
-        std::memcpy(&ipv4, &reinterpret_cast<const sockaddr_in *>(sa)->sin_addr,
-                    sizeof(ipv4));
-        uint32_t mask =
-            (a.prefixLen == 0) ? 0u : (0xFFFFFFFFu << (32 - a.prefixLen));
-        uint32_t bcast = ipv4 | ~mask;
+      // Windows 不直接给广播地址，用前缀长度反推。
+      // 注意 sin_addr 是网络字节序：掩码也在网络字节序下按位或，
+      // 避免"网络序读入 + 主机序运算 + htonl 写回"的字节序错乱
+      if (a.addr.isIpv4() && a.prefixLen <= 32) {
+        uint32_t ipv4Net = 0;
+        std::memcpy(&ipv4Net,
+                    &reinterpret_cast<const sockaddr_in *>(sa)->sin_addr,
+                    sizeof(ipv4Net));
+        // 前缀掩码：网络字节序下高位为 1（/0 时掩码为 0）
+        uint32_t maskNet =
+            (a.prefixLen == 0) ? 0u : htonl(0xFFFFFFFFu << (32 - a.prefixLen));
+        uint32_t bcastNet = ipv4Net | ~maskNet;
         sockaddr_in b{};
         b.sin_family = AF_INET;
         b.sin_port = 0;
-        b.sin_addr.s_addr = htonl(bcast);
+        b.sin_addr.s_addr = bcastNet;
         a.broadcast = SocketAddress(reinterpret_cast<const sockaddr *>(&b),
                                     static_cast<socklen_t>(sizeof(b)));
       }
@@ -243,6 +278,10 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
     return nullptr;
   };
 
+  // 所有接口共用一个 ioctl socket 查询 MTU/速率，避免每个地址都
+  // 重复建 socket + close
+  int ioctlSock = ::socket(AF_INET, SOCK_DGRAM, 0);
+
   for (struct ifaddrs *ifa = head; ifa; ifa = ifa->ifa_next) {
     if (!ifa->ifa_addr) {
       continue;
@@ -260,28 +299,26 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
       it = &ifaces.back();
       it->name = ifa->ifa_name;
       it->index = if_nametoindex(ifa->ifa_name);
-    }
 
-    it->up = (ifa->ifa_flags & IFF_UP) != 0;
-    it->running = (ifa->ifa_flags & IFF_RUNNING) != 0;
-    it->loopback = (ifa->ifa_flags & IFF_LOOPBACK) != 0;
-    it->multicast = (ifa->ifa_flags & IFF_MULTICAST) != 0;
+      it->up = (ifa->ifa_flags & IFF_UP) != 0;
+      it->running = (ifa->ifa_flags & IFF_RUNNING) != 0;
+      it->loopback = (ifa->ifa_flags & IFF_LOOPBACK) != 0;
+      it->multicast = (ifa->ifa_flags & IFF_MULTICAST) != 0;
 
-    // MTU / SPEED：尝试 SIOCGIFMTU / SIOCGIFSPEED
-    int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock >= 0) {
-      struct ifreq ifr{};
-      std::strncpy(ifr.ifr_name, ifa->ifa_name, IFNAMSIZ - 1);
-      if (::ioctl(sock, SIOCGIFMTU, &ifr) == 0) {
-        it->mtu = ifr.ifr_mtu;
-      }
+      // MTU / SPEED：尝试 SIOCGIFMTU / SIOCGIFSPEED（每接口只查一次）
+      if (ioctlSock >= 0) {
+        struct ifreq ifr{};
+        std::strncpy(ifr.ifr_name, ifa->ifa_name, IFNAMSIZ - 1);
+        if (::ioctl(ioctlSock, SIOCGIFMTU, &ifr) == 0) {
+          it->mtu = ifr.ifr_mtu;
+        }
 #if defined(SIOCGIFSPEED)
-      unsigned short sp = 0;
-      if (::ioctl(sock, SIOCGIFSPEED, &ifr) == 0) {
-        it->speedMbps = ifr.ifr_ifru.ifru_speed;
-      }
+        unsigned short sp = 0;
+        if (::ioctl(ioctlSock, SIOCGIFSPEED, &ifr) == 0) {
+          it->speedMbps = ifr.ifr_ifru.ifru_speed;
+        }
 #endif
-      ::close(sock);
+      }
     }
 
     Iface::Addr a;
@@ -289,26 +326,31 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
         SocketAddress(ifa->ifa_addr, fam == AF_INET ? sizeof(sockaddr_in)
                                                     : sizeof(sockaddr_in6));
 
-    // 前缀长度：ifaddrs 不直接给，尝试从 netmask 算；算不出来设 0
+    // 前缀长度：从 netmask 的前导连续 1 位计数（IPv4 与 IPv6 都支持）
     if (ifa->ifa_netmask) {
-      uint32_t m = fam == AF_INET
-                       ? reinterpret_cast<sockaddr_in *>(ifa->ifa_netmask)
-                             ->sin_addr.s_addr
-                       : 0;
-      int bits = 0;
-      while (m) {
-        bits += m & 1;
-        m >>= 1;
+      if (fam == AF_INET && ifa->ifa_netmask->sa_family == AF_INET) {
+        auto *nm = reinterpret_cast<sockaddr_in *>(ifa->ifa_netmask);
+        a.prefixLen = netmaskToPrefixLen(
+            reinterpret_cast<const uint8_t *>(&nm->sin_addr), 4);
+      } else if (fam == AF_INET6 && ifa->ifa_netmask->sa_family == AF_INET6) {
+        auto *nm = reinterpret_cast<sockaddr_in6 *>(ifa->ifa_netmask);
+        a.prefixLen = netmaskToPrefixLen(
+            reinterpret_cast<const uint8_t *>(&nm->sin6_addr), 16);
       }
-      a.prefixLen = static_cast<uint8_t>(bits);
     }
 
-    // 广播地址
-    if (ifa->ifa_broadaddr && fam == AF_INET) {
+    // 广播地址：仅 IFF_BROADCAST 置位时 ifa_broadaddr 才是广播地址
+    // （点对点链路里该字段可能是对端地址）
+    if (fam == AF_INET && ifa->ifa_broadaddr &&
+        (ifa->ifa_flags & IFF_BROADCAST) != 0) {
       a.broadcast = SocketAddress(ifa->ifa_broadaddr, sizeof(sockaddr_in));
     }
 
     it->addrs.push_back(a);
+  }
+
+  if (ioctlSock >= 0) {
+    ::close(ioctlSock);
   }
 
   ::freeifaddrs(head);
@@ -318,6 +360,9 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
 }
 
 // ------------ Linux netlink 实现 ------------
+// （Windows 下不编译本函数：头文件也未声明；非 Linux 走内部 stub）
+
+#if !defined(_WIN32)
 
 #if defined(__linux__)
 
@@ -326,7 +371,10 @@ bool IfaceInfo::listFromGetifaddrs(std::vector<Iface> &out) {
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
+#endif // __linux__
+
 bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
+#if defined(__linux__)
   struct sockaddr_nl sa{};
   sa.nl_family = AF_NETLINK;
 
@@ -367,14 +415,16 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
     socklen_t fromLen = sizeof(from);
 
     // netlink dump 可能分多包返回（网卡多时一包放不下），必须循环读到
-    // NLMSG_DONE
+    // NLMSG_DONE；超时/出错视为失败（dump 不完整不能当成功）
     bool done = false;
-    int total = 0;
-    while (!done) {
+    bool failed = false;
+    long total = 0;
+    while (!done && !failed) {
       int n = ::recvfrom(fd, buf.data(), buf.size(), 0,
                          reinterpret_cast<sockaddr *>(&from), &fromLen);
       if (n <= 0) {
-        break; // 超时或出错
+        failed = true; // 超时或出错：dump 未完成
+        break;
       }
       total += n;
 
@@ -386,6 +436,10 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
           break;
         }
         if (nlh->nlmsg_type == NLMSG_ERROR) {
+          auto *err = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(nlh));
+          if (err->error != 0) {
+            failed = true;
+          }
           done = true;
           break;
         }
@@ -402,6 +456,8 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
           it->up = (ifi->ifi_flags & IFF_UP) != 0;
           it->loopback = (ifi->ifi_flags & IFF_LOOPBACK) != 0;
           it->multicast = (ifi->ifi_flags & IFF_MULTICAST) != 0;
+          // IFF_RUNNING 兜底：虚拟/桥接口 OPERSTATE=UNKNOWN 但链路在跑
+          it->running = (ifi->ifi_flags & IFF_RUNNING) != 0;
           // operstate: OPER_UP 认为 running
           for (struct rtattr *rta = IFLA_RTA(ifi); RTA_OK(rta, ifiAttrsLen);
                rta = RTA_NEXT(rta, ifiAttrsLen)) {
@@ -410,8 +466,9 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
             } else if (rta->rta_type == IFLA_MTU) {
               it->mtu = *reinterpret_cast<uint32_t *>(RTA_DATA(rta));
             } else if (rta->rta_type == IFLA_OPERSTATE) {
+              auto oper = *reinterpret_cast<uint8_t *>(RTA_DATA(rta));
               it->running =
-                  (*reinterpret_cast<uint8_t *>(RTA_DATA(rta)) == IF_OPER_UP);
+                  (oper == IF_OPER_UP) || (ifi->ifi_flags & IFF_RUNNING) != 0;
             }
 #if defined(IFLA_SPEED)
             else if (rta->rta_type == IFLA_SPEED)
@@ -424,7 +481,7 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
           auto ifaAttrsLen = payloadLen - NLMSG_ALIGN(sizeof(*ifa));
           it = nullptr;
           for (auto &i : out)
-            if (i.index == ifa->ifa_index) {
+            if (i.index == static_cast<int>(ifa->ifa_index)) {
               it = &i;
               break;
             }
@@ -468,19 +525,29 @@ bool IfaceInfo::listFromNetlink(std::vector<Iface> &out) {
       }
     }
     ::close(fd);
-    return total > 0 ? 0 : -1;
+    // 只有完整收到 NLMSG_DONE 且没有错误才算成功；
+    // 超时截断/出错均返回 -1，让上层触发 getifaddrs 回退
+    return (done && !failed && total > 0) ? 0 : -1;
   };
 
   // 先 GETLINK 建立 name/index
   if (buildMsg(RTM_GETLINK) < 0) {
     return false;
   }
-  // 再 GETADDR 把 IP 挂到对应 ifindex
-  buildMsg(RTM_GETADDR);
+  // 再 GETADDR 把 IP 挂到对应 ifindex；失败同样返回 false 触发回退
+  if (buildMsg(RTM_GETADDR) < 0) {
+    return false;
+  }
 
   return !out.empty();
+#else
+  // 非 Linux 平台没有 netlink 后端（QNX/macOS/Android 等），
+  // 恒返回 false，调用方应使用 listFromGetifaddrs()
+  (void)out;
+  return false;
+#endif
 }
 
-#endif // __linux__
+#endif // !_WIN32
 
 } // namespace yynet

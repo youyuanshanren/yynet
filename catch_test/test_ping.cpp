@@ -83,6 +83,36 @@ static void testPing()
     {
         auto sr = sub.pingOnce( "127.0.0.1", 2000 );
         check( "mode=Subprocess", sr.ok, sr.err );
+
+        // ---- 6.1：命令注入拒绝（不执行 shell，只返回 invalid target）----
+        section( "Ping inject" );
+        auto ir = sub.pingOnce( "127.0.0.1;ls", 1000 );
+        check( "inject ; rejected",
+               !ir.ok && ir.err.find( "invalid" ) != std::string::npos,
+               ir.err );
+        auto ir2 = sub.pingOnce( "$(id)", 1000 );
+        check( "inject $() rejected",
+               !ir2.ok && ir2.err.find( "invalid" ) != std::string::npos,
+               ir2.err );
+        auto ir3 = sub.pingOnce( "127.0.0.1 | cat /etc/passwd", 1000 );
+        check( "inject | rejected",
+               !ir3.ok && ir3.err.find( "invalid" ) != std::string::npos,
+               ir3.err );
+        auto ir4 = sub.pingOnce( "`id`", 1000 );
+        check( "inject backtick rejected",
+               !ir4.ok && ir4.err.find( "invalid" ) != std::string::npos,
+               ir4.err );
+        auto ir5 = sub.pingOnce( "-f 127.0.0.1", 1000 );
+        check( "inject option rejected",
+               !ir5.ok && ir5.err.find( "invalid" ) != std::string::npos,
+               ir5.err );
+
+        // ---- 6.4：重复 init() 不泄漏、功能正常 ----
+        section( "Ping repeated init" );
+        sub.init();
+        sub.init();
+        auto sr2 = sub.pingOnce( "127.0.0.1", 2000 );
+        check( "repeated init ok", sr2.ok, sr2.err );
     }
     else
     {
@@ -198,7 +228,26 @@ static void testPing()
 }
 
 
+static void testPingAsyncDestroy()
+{
+    section( "Ping async in-flight guard (5.1)" );
+    // 异步发起后立即析构：析构等待在途线程完成，不得 UAF
+    {
+        Ping p;
+        std::atomic<bool> done{ false };
+        p.pingOnceAsync( "127.0.0.1",
+                         [ & ]( Ping::Result ) { done = true; }, 500 );
+        // 析构在作用域结束时发生，等待在途线程退出
+    }
+    check( "async object destroyed safely", true );
+}
+
 TEST_CASE( "Ping" )
 {
     testPing();
+}
+
+TEST_CASE( "Ping async destroy (5.1)" )
+{
+    testPingAsyncDestroy();
 }

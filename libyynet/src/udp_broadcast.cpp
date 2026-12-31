@@ -48,9 +48,9 @@ bool UdpBroadcast::send(const void *data, size_t len,
   sa.sin_port = htons(static_cast<uint16_t>(port));
   inet_pton(AF_INET, broadcastAddr.c_str(), &sa.sin_addr);
 
-  ssize_t n =
-      ::sendto(fd_, reinterpret_cast<const char *>(data), static_cast<int>(len),
-               0, reinterpret_cast<sockaddr *>(&sa), sizeof(sa));
+  ssize_t n = ::sendto(fd_, reinterpret_cast<const char *>(data),
+                       static_cast<int>(len), Socket::defaultSendFlags(),
+                       reinterpret_cast<sockaddr *>(&sa), sizeof(sa));
   return n == static_cast<ssize_t>(len);
 }
 

@@ -106,9 +106,10 @@ public:
    * @param   body HTML 正文内容
    * **********************************************************************
    * @remarks
-   * 设置 HTML 正文后，纯文本正文被清除。
-   * 如果同时需要纯文本和 HTML（multipart/alternative），
-   * 先调用 setTextBody 再调用 setHtmlBody。
+   * 单独设置 HTML 正文时只发送 HTML；若此前已调用 setTextBody
+   * 设置过纯文本正文， 则保留纯文本并组成 multipart/alternative（纯文本 + HTML
+   * 双格式）。 若只想发送纯 HTML，请先调用 setTextBody("")
+   * 清空纯文本（或直接只调用 setHtmlBody）。
    ************************************************************************/
   void setHtmlBody(const std::string &body);
 

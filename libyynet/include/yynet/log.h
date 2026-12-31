@@ -17,7 +17,8 @@
  *   的日志系统；回调存在时默认 stderr 输出自动关闭（避免重复）。
  * - 编译期总开关：定义 YYNET_DISABLE_LOG 后所有日志宏展开为空语句，
  *   Release 构建零开销。
- * - 线程安全：setLogLevel / setLogSink 运行时可调，内部使用原子变量。
+ * - 线程安全：setLogLevel / setLogSink 运行时可调，级别为原子变量，
+ *   sink 回调在锁外执行（取副本后解锁再调用），回调内打日志防重入。
  ************************************************************************/
 #pragma once
 
@@ -36,17 +37,16 @@ namespace yynet {
  * @remarks
  * 数值越大越详细；setLogLevel 设为某级后，低于该级别的日志不输出。
  ************************************************************************/
-enum class LogLevel
-{
-    None     = 0,  ///< 关闭全部日志
-    Fatal,         ///< 致命错误，程序无法继续
-    Critical,      ///< 严重错误，模块可能不可用
-    Error,         ///< 错误，本次操作失败但不影响整体
-    Warning,       ///< 警告，异常但可继续运行
-    Notice,        ///< 重要事件（状态变化）
-    Info,          ///< 一般信息
-    Debug,         ///< 调试信息
-    Trace,         ///< 最详细跟踪
+enum class LogLevel {
+  None = 0, ///< 关闭全部日志
+  Fatal,    ///< 致命错误，程序无法继续
+  Critical, ///< 严重错误，模块可能不可用
+  Error,    ///< 错误，本次操作失败但不影响整体
+  Warning,  ///< 警告，异常但可继续运行
+  Notice,   ///< 重要事件（状态变化）
+  Info,     ///< 一般信息
+  Debug,    ///< 调试信息
+  Trace,    ///< 最详细跟踪
 };
 
 /************************************************************************
@@ -61,11 +61,8 @@ enum class LogLevel
  * 回调存在时默认 stderr 输出关闭，全部日志由回调接管；
  * 传 nullptr 可恢复默认 stderr 输出。
  ************************************************************************/
-using LogSink = std::function<void( LogLevel level,
-                                     const char* file,
-                                     int line,
-                                     const char* func,
-                                     const std::string& msg )>;
+using LogSink = std::function<void(LogLevel level, const char *file, int line,
+                                   const char *func, const std::string &msg)>;
 
 /************************************************************************
  * @brief   设置日志输出级别
@@ -74,7 +71,7 @@ using LogSink = std::function<void( LogLevel level,
  * @remarks
  * 运行时可调，立即生效。默认级别为 Info。
  ************************************************************************/
-YYNET_API void setLogLevel( LogLevel level );
+YYNET_API void setLogLevel(LogLevel level);
 
 /************************************************************************
  * @brief   获取当前日志输出级别
@@ -87,17 +84,19 @@ YYNET_API LogLevel logLevel();
  * @param   sink 回调函数，传 nullptr 恢复默认 stderr 输出
  * **********************************************************************
  * @remarks
- * 设置回调后默认 stderr 输出自动关闭；回调内不得再调用日志宏
- * （否则无限递归）。
+ * 设置回调后默认 stderr 输出自动关闭；回调在锁外调用：回调内可以
+ * 再次打日志（内部防重入，递归日志改走 stderr），也可以调用
+ * setLogLevel / setLogSink，不会自死锁。传 nullptr 可恢复默认
+ * stderr 输出。
  ************************************************************************/
-YYNET_API void setLogSink( LogSink sink );
+YYNET_API void setLogSink(LogSink sink);
 
 /************************************************************************
  * @brief   日志级别转单字符标识（F/C/E/W/N/I/D/T）
  * @param   level 日志级别
  * @return  单字符标识字符串（静态存储）
  ************************************************************************/
-YYNET_API const char* logLevelChar( LogLevel level );
+YYNET_API const char *logLevelChar(LogLevel level);
 
 /************************************************************************
  * @brief   内部分派函数（宏调用，用户一般不直接调）
@@ -111,46 +110,50 @@ YYNET_API const char* logLevelChar( LogLevel level );
  * @remarks
  * 内部完成级别过滤、vsnprintf 拼装、默认 stderr 输出或回调分派。
  ************************************************************************/
-YYNET_API void logDispatch( LogLevel level,
-                             const char* file,
-                             int line,
-                             const char* func,
-                             const char* fmt,
-                             ... );
+YYNET_API void logDispatch(LogLevel level, const char *file, int line,
+                           const char *func, const char *fmt, ...);
 
-}  // namespace yynet
+} // namespace yynet
 
 // ======================================================================
 // 日志宏：编译期开关 + 运行时级别过滤
 // ======================================================================
 #ifdef YYNET_DISABLE_LOG
-  #define YYNET_LOG_FATAL(...)    ((void)0)
-  #define YYNET_LOG_CRITICAL(...) ((void)0)
-  #define YYNET_LOG_ERROR(...)    ((void)0)
-  #define YYNET_LOG_WARNING(...)  ((void)0)
-  #define YYNET_LOG_NOTICE(...)   ((void)0)
-  #define YYNET_LOG_INFO(...)     ((void)0)
-  #define YYNET_LOG_DEBUG(...)    ((void)0)
-  #define YYNET_LOG_TRACE(...)    ((void)0)
+#define YYNET_LOG_FATAL(...) ((void)0)
+#define YYNET_LOG_CRITICAL(...) ((void)0)
+#define YYNET_LOG_ERROR(...) ((void)0)
+#define YYNET_LOG_WARNING(...) ((void)0)
+#define YYNET_LOG_NOTICE(...) ((void)0)
+#define YYNET_LOG_INFO(...) ((void)0)
+#define YYNET_LOG_DEBUG(...) ((void)0)
+#define YYNET_LOG_TRACE(...) ((void)0)
 #else
   /// 提取 __FILE__ 基名（运行时 strrchr，零编译开销）
-  #define YYNET_FILE_BASE_ \
-      ( strrchr( __FILE__, '/' ) ? strrchr( __FILE__, '/' ) + 1 : __FILE__ )
+#define YYNET_FILE_BASE_                                                       \
+  (strrchr(__FILE__, '/') ? strrchr(__FILE__, '/') + 1 : __FILE__)
 
-  #define YYNET_LOG_FATAL( ... )          \
-      ::yynet::logDispatch( ::yynet::LogLevel::Fatal,    YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_CRITICAL( ... )       \
-      ::yynet::logDispatch( ::yynet::LogLevel::Critical, YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_ERROR( ... )          \
-      ::yynet::logDispatch( ::yynet::LogLevel::Error,    YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_WARNING( ... )         \
-      ::yynet::logDispatch( ::yynet::LogLevel::Warning,  YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_NOTICE( ... )          \
-      ::yynet::logDispatch( ::yynet::LogLevel::Notice,   YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_INFO( ... )            \
-      ::yynet::logDispatch( ::yynet::LogLevel::Info,     YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_DEBUG( ... )          \
-      ::yynet::logDispatch( ::yynet::LogLevel::Debug,    YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
-  #define YYNET_LOG_TRACE( ... )          \
-      ::yynet::logDispatch( ::yynet::LogLevel::Trace,    YYNET_FILE_BASE_, __LINE__, __func__, __VA_ARGS__ )
+#define YYNET_LOG_FATAL(...)                                                   \
+  ::yynet::logDispatch(::yynet::LogLevel::Fatal, YYNET_FILE_BASE_, __LINE__,   \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_CRITICAL(...)                                                \
+  ::yynet::logDispatch(::yynet::LogLevel::Critical, YYNET_FILE_BASE_,          \
+                       __LINE__, __func__, __VA_ARGS__)
+#define YYNET_LOG_ERROR(...)                                                   \
+  ::yynet::logDispatch(::yynet::LogLevel::Error, YYNET_FILE_BASE_, __LINE__,   \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_WARNING(...)                                                 \
+  ::yynet::logDispatch(::yynet::LogLevel::Warning, YYNET_FILE_BASE_, __LINE__, \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_NOTICE(...)                                                  \
+  ::yynet::logDispatch(::yynet::LogLevel::Notice, YYNET_FILE_BASE_, __LINE__,  \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_INFO(...)                                                    \
+  ::yynet::logDispatch(::yynet::LogLevel::Info, YYNET_FILE_BASE_, __LINE__,    \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_DEBUG(...)                                                   \
+  ::yynet::logDispatch(::yynet::LogLevel::Debug, YYNET_FILE_BASE_, __LINE__,   \
+                       __func__, __VA_ARGS__)
+#define YYNET_LOG_TRACE(...)                                                   \
+  ::yynet::logDispatch(::yynet::LogLevel::Trace, YYNET_FILE_BASE_, __LINE__,   \
+                       __func__, __VA_ARGS__)
 #endif

@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -125,6 +126,8 @@ SntpClient::Result SntpClient::query(int timeoutMs) {
   if (servers_.empty()) {
     servers_ = defaultServers();
   }
+  // 行为说明（6.7）：按列表顺序依次尝试，返回第一个成功的服务器结果；
+  // 全部失败时返回带 "all servers failed" 的 Result。
   for (auto &s : servers_) {
     auto r = query(s, timeoutMs);
     if (r.ok) {
@@ -137,19 +140,28 @@ SntpClient::Result SntpClient::query(int timeoutMs) {
 }
 
 SntpClient::Result SntpClient::query(const std::string &server, int timeoutMs) {
+  return queryAt(server, 123, timeoutMs);
+}
+
+SntpClient::Result SntpClient::queryAt(const std::string &server, uint16_t port,
+                                       int timeoutMs) {
   Result r;
   r.server = server;
 
-  // DNS
+  // DNS（固定走 NTP/UDP，端口由 port 指定，默认 123）
+  char portStr[8];
+  std::snprintf(portStr, sizeof(portStr), "%u", static_cast<unsigned>(port));
   addrinfo hints{};
   hints.ai_family = AF_INET;
   addrinfo *ai = nullptr;
-  if (::getaddrinfo(server.c_str(), "123", &hints, &ai) != 0 || !ai) {
+  if (::getaddrinfo(server.c_str(), portStr, &hints, &ai) != 0 || !ai) {
     r.err = "dns failed";
     return r;
   }
-  sockaddr_in *sin = reinterpret_cast<sockaddr_in *>(ai->ai_addr);
-  SocketAddress addr(reinterpret_cast<sockaddr *>(sin), sizeof(*sin));
+  sockaddr_in serverAddr{};
+  std::memcpy(&serverAddr, ai->ai_addr,
+              sizeof(serverAddr) < ai->ai_addrlen ? sizeof(serverAddr)
+                                                  : ai->ai_addrlen);
   ::freeaddrinfo(ai);
 
   Socket sock(AF_INET, SOCK_DGRAM, 0);
@@ -169,47 +181,78 @@ SntpClient::Result SntpClient::query(const std::string &server, int timeoutMs) {
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
 
-  auto t1 = nowEpochMs();
+  // 6.7：RTT 用 steady_clock 测量，不受系统时间被调整的影响；
+  // offset 用 system_clock（Unix epoch）与服务器 t2/t3 配对计算。
+  auto t1s = std::chrono::steady_clock::now();
+  int64_t t1_epochMs = nowEpochMs();
 
   NtpPacket pkt{};
   uint8_t ntpVersion = 3;
   uint8_t ntpMode = 3; // client
   pkt.li_version_mode = ((ntpVersion << 3) | ntpMode);
-  pkt.transmit = toNtp(nowEpochMs() + kNtpEpochOffsetMs);
+  pkt.transmit = toNtp(t1_epochMs + kNtpEpochOffsetMs);
+  // 6.5：记录本包发送时间戳，回包的 originate 必须与之相等
+  const NtpTimestamp sentTransmit = pkt.transmit;
 
   if (::sendto(fd, reinterpret_cast<const char *>(&pkt),
-               static_cast<int>(sizeof(pkt)), 0, addr.addr(),
-               addr.addrLen()) < 0) {
+               static_cast<int>(sizeof(pkt)), 0,
+               reinterpret_cast<sockaddr *>(&serverAddr),
+               sizeof(serverAddr)) < 0) {
     r.err = "send";
     return r;
   }
 
   char buf[256];
-#if defined(_WIN32)
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
-               reinterpret_cast<const char *>(&tvMs), sizeof(tvMs));
-#else
-  struct timeval tv2{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2));
-#endif
-
   sockaddr_in from{};
   socklen_t fromLen = sizeof(from);
   ssize_t n = ::recvfrom(fd, buf, sizeof(buf), 0,
                          reinterpret_cast<sockaddr *>(&from), &fromLen);
-  auto t4 = nowEpochMs();
+  auto t4s = std::chrono::steady_clock::now();
+  int64_t t4_epochMs = nowEpochMs();
 
   if (n < static_cast<ssize_t>(sizeof(pkt))) {
     r.err = "recv/timeout";
     return r;
   }
 
+  // 6.5：回包必须来自请求的服务器地址与端口
+  if (fromLen < sizeof(from) ||
+      from.sin_addr.s_addr != serverAddr.sin_addr.s_addr ||
+      ntohs(from.sin_port) != port) {
+    r.err = "reply from unexpected source";
+    return r;
+  }
+
   auto *reply = reinterpret_cast<const NtpPacket *>(buf);
+
+  // 6.5：originate timestamp 必须等于本包发送时间戳，拒绝伪造/重放包
+  if (std::memcmp(&reply->originate, &sentTransmit, sizeof(NtpTimestamp)) !=
+      0) {
+    r.err = "originate timestamp mismatch";
+    return r;
+  }
+
   uint8_t vn = (reply->li_version_mode >> 3) & 0x07;
   uint8_t mode = reply->li_version_mode & 0x07;
   uint8_t li = (reply->li_version_mode >> 6) & 0x03;
 
-  if (mode != 4 && mode != 5) {
+  // 6.6：协议状态字段校验
+  if (li == 3) {
+    // LI=3：服务器时钟未同步（告警位）
+    r.err = "leap indicator 3 (server clock not synchronized)";
+    return r;
+  }
+  if (reply->stratum == 0) {
+    // Stratum=0：Kiss-o'-Death（服务器拒绝服务）
+    r.err = "kiss-o'-death (stratum 0)";
+    return r;
+  }
+  if (reply->stratum >= 16) {
+    r.err = "stratum >= 16 (not synchronized)";
+    return r;
+  }
+  if (mode != 4) {
+    // 单播客户端查询只接受 server（mode 4）应答
     r.err = "bad mode";
     return r;
   }
@@ -217,41 +260,67 @@ SntpClient::Result SntpClient::query(const std::string &server, int timeoutMs) {
   r.ok = true;
   r.version = vn;
   r.stratum = reply->stratum;
-  r.leap = li == 3 ? 3 : li;
+  r.leap = li; // 校验后只可能是 0/1/2
 
-  int64_t t1_epochMs = t1;
   int64_t t2_epochMs = fromNtpMs(reply->receive.sec, reply->receive.frac) -
                        static_cast<int64_t>(kNtpEpochOffsetMs);
   int64_t t3_epochMs = fromNtpMs(reply->transmit.sec, reply->transmit.frac) -
                        static_cast<int64_t>(kNtpEpochOffsetMs);
-  int64_t t4_epochMs = t4;
 
   // RFC 4330：
   //   offset = ((t2 - t1) + (t3 - t4)) / 2
-  //   delay  = (t4 - t1) - (t3 - t2)
+  // 6.7：t1/t4 与 t2/t3 均为 Unix epoch 配对；RTT 单独用 steady_clock：
+  //   rtt = t4_steady - t1_steady（系统时间被调整时 RTT 仍真实）
   r.offsetMs = static_cast<int>(
       ((t2_epochMs - t1_epochMs) + (t3_epochMs - t4_epochMs)) / 2);
-  r.rttMs =
-      static_cast<int>((t4_epochMs - t1_epochMs) - (t3_epochMs - t2_epochMs));
-  if (r.rttMs < 0) {
-    r.rttMs = 0;
-  }
+  int rttMs = static_cast<int>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(t4s - t1s).count());
+  r.rttMs = rttMs < 0 ? 0 : rttMs;
 
-  r.utcMs = t3_epochMs;   // 服务器发包时间
-  r.localMs = t4_epochMs; // 本机收到时间
+  r.utcMs = t3_epochMs;   // 服务器发包时间（Unix epoch ms）
+  r.localMs = t4_epochMs; // 本机收到回包时间（Unix epoch ms）
   return r;
 }
 
 int64_t SntpClient::adjustedNowMs(const Result &r) {
-  // r.localMs 是 t4，本机收包时刻；t4 + offset ≈ 服务器时刻
-  return r.localMs + r.offsetMs;
+  // 6.7：基于当前 system_clock 时间 + 查询得到的 offset 推算校正后的
+  // 当前时间（随时间推进），而不是返回静态的收包时刻。
+  return nowEpochMs() + r.offsetMs;
 }
 
 // ---- 异步查询 ----
 
+SntpClient::~SntpClient() {
+  // 5.1：等待 queryAsync 在途线程完成（其先递减计数再调用回调）
+  std::unique_lock<std::mutex> lk(asyncMu_);
+  asyncCv_.wait(lk, [this]() { return asyncInFlight_ == 0; });
+}
+
+namespace {
+// 5.1：在途计数 RAII——线程先递减计数再调用回调，之后不触碰成员
+struct SntpAsyncGuard {
+  std::mutex &mu;
+  std::condition_variable &cv;
+  int &count;
+  void arm() {
+    std::lock_guard<std::mutex> lk(mu);
+    ++count;
+  }
+  void disarm() {
+    std::lock_guard<std::mutex> lk(mu);
+    --count;
+    cv.notify_all();
+  }
+};
+} // namespace
+
 void SntpClient::queryAsync(Callback cb, int timeoutMs) {
-  std::thread([this, cb = std::move(cb), timeoutMs]() {
+  SntpAsyncGuard guard{asyncMu_, asyncCv_, asyncInFlight_};
+  guard.arm();
+  std::thread([this, cb = std::move(cb), timeoutMs, guard]() mutable {
     Result r = query(timeoutMs);
+    // 先递减计数并唤醒析构等待者，之后不再触碰成员；回调内 delete this 安全
+    guard.disarm();
     if (cb) {
       cb(r);
     }
@@ -260,8 +329,11 @@ void SntpClient::queryAsync(Callback cb, int timeoutMs) {
 
 void SntpClient::queryAsync(const std::string &server, Callback cb,
                             int timeoutMs) {
-  std::thread([this, server, cb = std::move(cb), timeoutMs]() {
+  SntpAsyncGuard guard{asyncMu_, asyncCv_, asyncInFlight_};
+  guard.arm();
+  std::thread([this, server, cb = std::move(cb), timeoutMs, guard]() mutable {
     Result r = query(server, timeoutMs);
+    guard.disarm();
     if (cb) {
       cb(r);
     }
